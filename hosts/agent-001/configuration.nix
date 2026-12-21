@@ -26,6 +26,8 @@ in
     fsType = facts.fsType;
   };
 
+  microvm.host.installCommand = false;
+
   microvm.vms = builtins.listToAttrs (
     map (task: {
       name = task.name;

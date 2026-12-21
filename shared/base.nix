@@ -1,6 +1,10 @@
 { lib, pkgs, facts, ... }:
 {
   boot.loader.efi.canTouchEfiVariables = true;
+
+  documentation.enable = false;
+
+  programs.command-not-found.enable = false;
   boot.loader.systemd-boot.enable = true;
 
   networking.firewall.enable = true;

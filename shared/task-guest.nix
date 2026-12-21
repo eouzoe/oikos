@@ -45,7 +45,11 @@ in
   ];
   microvm.vcpu = vcpu;
 
+  documentation.enable = false;
+
   networking.hostName = "task";
+
+  programs.command-not-found.enable = false;
 
   system.stateVersion = "26.11";
 
