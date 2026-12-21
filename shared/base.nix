@@ -13,7 +13,9 @@
   nix.channel.enable = false;
   nix.settings.auto-optimise-store = true;
   nix.settings.experimental-features = [ "nix-command" ];
+  nix.settings.download-buffer-size = 268435456;
   nix.settings.http-connections = 128;
+  nix.settings.http3 = true;
   nix.settings.max-substitution-jobs = 128;
   nix.settings.substituters =
     lib.optionals (facts.binaryCacheUrl != "") [

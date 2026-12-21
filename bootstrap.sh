@@ -32,7 +32,7 @@ fi
 nix --version
 mkdir -p "$HOME/.config/nix"
 conf="$HOME/.config/nix/nix.conf"
-for setting in "max-substitution-jobs = 128" "http-connections = 128"; do
+for setting in "max-substitution-jobs = 128" "http-connections = 128" "download-buffer-size = 268435456" "http3 = true"; do
   grep -qxF "$setting" "$conf" 2>/dev/null || echo "$setting" >> "$conf"
 done
 echo "next: nix-build -A homes.<host> --argstr homeDirectory \"\$HOME\" -o result && ./result/activate"
