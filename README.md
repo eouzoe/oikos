@@ -154,19 +154,32 @@ Recorded 2026-12-21 on the development host:
   verification order and remaining gaps are recorded in the maintainers'
   design notes.
 
-## Distribution
+## Distribution: your cache, your machines
 
-CI builds everything once on GitHub's runners and, when the
-`CACHIX_AUTH_TOKEN` repository secret is set, pushes the closures to a
-Cachix binary cache. Machines never rebuild the guest closure locally: they
-substitute by content hash from the cache (plus cache.nixos.org), so a
-fresh machine measures in segments — fetch the closure, boot the guest, run
-the task — not in recompilation. Point `binaryCacheUrl` and
-`binaryCacheKey` in a host's `facts.nix` at your cache (Cachix, or a
-self-hosted Attic) and rollout trusts it declaratively; empty values disable
-it. Push access needs the token; pull access needs only the public signing
+oikos does not ship a cache of its own. You bring yours — a Cachix cache
+(or a self-hosted Attic) under your own account — and CI fills it:
+
+1. Create a binary cache at <https://app.cachix.org> (any name; the
+   examples below call it `oikos`).
+2. Fork or clone this repository, then set two things in the fork's
+   settings: the repository secret `CACHIX_AUTH_TOKEN` (below), and
+   optionally the repository variable `CACHIX_CACHE` if your cache is
+   named differently.
+3. Push. CI builds the host system on GitHub's runners and pushes the
+   closure to your cache, signed with your cache's key.
+4. On each machine, point `binaryCacheUrl` and `binaryCacheKey` in the
+   host's `facts.nix` at your cache (`cachix use <name>` prints both).
+   Rollout and rebuilds then substitute by content hash: the only paths
+   still built locally on a fresh machine are none at all — everything
+   except the fixed-output source tarballs themselves arrives ready-made,
+   because CI already built and pushed the exact closure your pins
+   describe. A fresh machine measures in segments — fetch the closure,
+   switch, run the task — not in recompilation.
+
+Push access needs the token; pull access needs only the public signing
 key, so the cache content is verifiable on every machine before it is
-trusted.
+trusted. Your token never leaves your fork's secrets and your machines;
+nothing about this step involves the upstream project.
 
 ## Binary cache token
 
@@ -178,9 +191,9 @@ in `secretspec.toml` as `CACHIX_AUTH_TOKEN` and resolved at runtime only:
    Expiration are set).
 2. Store it locally in `~/.secrets/oikos.env` (mode 600) as
    `CACHIX_AUTH_TOKEN=...`; never commit it or paste it into Nix files.
-3. Mirror it into the GitHub repository secret of the same name so CI can
-   push — or skip CI pushing entirely and push from a trusted local machine
-   through SecretSpec:
+3. Mirror it into your fork's GitHub repository secret of the same name so
+   your CI can push to your cache. Local pushes through SecretSpec work
+   too, and are the way to seed the cache by hand:
 
 ```sh
 nix-build -A pushCache -o result

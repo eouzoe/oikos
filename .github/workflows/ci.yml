@@ -14,12 +14,13 @@ jobs:
       - uses: cachix/cachix-action@v17
         if: env.CACHIX_AUTH_TOKEN != ''
         with:
-          name: oikos
+          name: ${{ vars.CACHIX_CACHE || 'oikos' }}
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
       - name: Push closures to binary cache
         if: env.CACHIX_AUTH_TOKEN != ''
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE || 'oikos' }}
         run: |
-          nix-build -A systems.agent-001 --no-out-link | cachix push oikos
-          nix-build -A rollout --no-out-link | cachix push oikos
+          nix-build -A systems.agent-001 --no-out-link | cachix push "$CACHIX_CACHE"
+          nix-build -A rollout --no-out-link | cachix push "$CACHIX_CACHE"
