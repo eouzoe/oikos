@@ -8,6 +8,10 @@ pkgs.writeShellApplication {
     case "$name" in
       ''|*[!a-z0-9-]*|/*) echo "invalid hostname: $name" >&2; exit 2 ;;
     esac
+    if [ ! -d hosts/agent-001 ]; then
+      echo "run from the oikos repository root" >&2
+      exit 2
+    fi
     hosts_dir="hosts"
     target_dir="''${hosts_dir}/''${name}"
     if [ -e "$target_dir" ]; then
@@ -15,11 +19,9 @@ pkgs.writeShellApplication {
       exit 1
     fi
     mkdir -p "$target_dir"
-    root_device="''${2:-}"
+    root_device="''${2:-''${OIKOS_ROOT_DEVICE:-}}"
     if [ -z "$root_device" ]; then
-      root_device="$(ls /dev/disk/by-id/* 2>/dev/null | grep -v -- '-part' | head -1 || true)"
-    fi
-    if [ -z "$root_device" ]; then
+      echo "no root device given; pass it as argument 2 or OIKOS_ROOT_DEVICE" >&2
       root_device="/dev/disk/by-id/REPLACE_ME"
     fi
     cache_url="''${OIKOS_CACHE_URL:-}"

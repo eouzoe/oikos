@@ -4,7 +4,7 @@
   homeDirectory ? "",
 }:
 let
-  oikosLib = import ./lib.nix { inherit sources; };
+  oikosLib = import ./lib.nix { inherit sources system; };
   pkgs = import sources.nixpkgs { inherit system; };
   hmLib = import "${sources.home-manager}/lib" { lib = pkgs.lib; };
   hostNames = builtins.attrNames (builtins.readDir ./hosts);

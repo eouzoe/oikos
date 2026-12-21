@@ -17,6 +17,7 @@ pkgs.writeShellApplication {
     state_dir="/var/lib/oikos/tasks/${task.name}"
     accounts_root="/var/lib/oikos/accounts"
     workspace_dir="''${state_dir}/workspace"
+    mkdir -p "$state_dir"
     exec 9>"$state_dir/.lock"
     flock -n 9 || { echo "task already running: ${task.name}" >&2; exit 75; }
     trap 'rm -rf "$workspace_dir"' EXIT

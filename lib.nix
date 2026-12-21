@@ -1,4 +1,4 @@
-{ sources }:
+{ sources, system }:
 let
   collectEnvFiles =
     dir: rel:
@@ -24,7 +24,7 @@ let
   evalHost =
     name:
     import "${sources.nixpkgs}/nixos" {
-      system = "x86_64-linux";
+      inherit system;
       configuration = ./hosts/${name}/configuration.nix;
       specialArgs = {
         inherit sources;

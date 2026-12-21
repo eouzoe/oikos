@@ -1,7 +1,7 @@
 def main [] {
   if not ("/run/current-system" | path exists) {
-    print "SKIP: not a NixOS host (declarative task run needs the host system)"
-    exit 0
+    print "FAIL: not a NixOS host; declarative task verification cannot pass here"
+    exit 1
   }
   let started = (date now)
   let run = (^oikos-run-task-example o+e>| complete)

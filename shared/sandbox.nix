@@ -1,7 +1,12 @@
 { pkgs, sources, facts, ... }:
 let
-  oikosLib = import ../lib.nix { inherit sources; };
-  guestPkgs = import sources.nixpkgs { system = "x86_64-linux"; };
+  oikosLib = import ../lib.nix {
+    inherit sources;
+    system = pkgs.stdenv.hostPlatform.system;
+  };
+  guestPkgs = import sources.nixpkgs {
+    system = pkgs.stdenv.hostPlatform.system;
+  };
 in
 {
   imports = [ "${sources.microvm}/nixos-modules/host" ];

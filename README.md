@@ -44,6 +44,9 @@ nix-build -A vms.agent-001
 ./result/bin/run-agent-001-vm
 ```
 
+The VM uses the placeholder disk device from `facts.nix`; replace it with a
+real disk (or boot on a real host) before expecting the VM to boot.
+
 **Bring up a new machine:**
 
 ```sh
