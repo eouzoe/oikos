@@ -9,9 +9,11 @@
   nix.channel.enable = false;
   nix.settings.auto-optimise-store = true;
   nix.settings.experimental-features = [ "nix-command" ];
+  nix.settings.http-connections = 128;
+  nix.settings.max-substitution-jobs = 128;
   nix.settings.substituters =
     lib.optionals (facts.binaryCacheUrl != "") [
-      facts.binaryCacheUrl
+      "${facts.binaryCacheUrl}?priority=1"
     ];
   nix.settings.trusted-public-keys =
     lib.optionals (facts.binaryCacheKey != "") [
