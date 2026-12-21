@@ -1,12 +1,7 @@
-{ pkgs, ... }:
+{ lib, pkgs, facts, ... }:
 {
   boot.loader.efi.canTouchEfiVariables = true;
   boot.loader.systemd-boot.enable = true;
-
-  environment.systemPackages = with pkgs; [
-    firecracker
-    jq
-  ];
 
   networking.firewall.enable = true;
   networking.useNetworkd = true;
@@ -14,6 +9,14 @@
   nix.channel.enable = false;
   nix.settings.auto-optimise-store = true;
   nix.settings.experimental-features = [ "nix-command" ];
+  nix.settings.substituters =
+    lib.optionals (facts.binaryCacheUrl != "") [
+      facts.binaryCacheUrl
+    ];
+  nix.settings.trusted-public-keys =
+    lib.optionals (facts.binaryCacheKey != "") [
+      facts.binaryCacheKey
+    ];
 
   security.lockKernelModules = true;
   security.tpm2.enable = true;
@@ -29,7 +32,6 @@
 
   time.timeZone = "Asia/Taipei";
 
-  users.groups.kvm.members = [ "ops" ];
   users.users.ops = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];

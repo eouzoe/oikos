@@ -1,34 +1,5 @@
 {
   "pins": {
-    "disko": {
-      "type": "GitRelease",
-      "repository": {
-        "type": "GitHub",
-        "owner": "nix-community",
-        "repo": "disko"
-      },
-      "pre_releases": false,
-      "version_upper_bound": null,
-      "release_prefix": null,
-      "submodules": false,
-      "version": "v1.13.0",
-      "revision": "56ef5e72fec74b993ad0973b2dfa4eadeb48ba41",
-      "url": "https://api.github.com/repos/nix-community/disko/tarball/refs/tags/v1.13.0",
-      "hash": "sha256-CNzzBsRhq7gg4BMBuTDObiWDH/rFYHEuDRVOwCcwXw4="
-    },
-    "home-manager": {
-      "type": "Git",
-      "repository": {
-        "type": "GitHub",
-        "owner": "nix-community",
-        "repo": "home-manager"
-      },
-      "branch": "release-26.11",
-      "submodules": false,
-      "revision": "9119e111003c5f7bacaf5c51e554f93d8c32f1f1",
-      "url": "https://github.com/nix-community/home-manager/archive/9119e111003c5f7bacaf5c51e554f93d8c32f1f1.tar.gz",
-      "hash": "sha256-vJwVuPSAgaguvZVio39P/dAYZvXuGq5iHJxAwUh1TF8="
-    },
     "microvm": {
       "type": "Git",
       "repository": {
@@ -48,19 +19,6 @@
       "artifact": "nixexprs.tar.xz",
       "url": "https://releases.nixos.org/nixos/26.11/nixos-26.11.3145.278fc0985ac9/nixexprs.tar.xz",
       "hash": "sha256-OOOkS9mSubA41I+7frMerCJFGCvuxqoJ3x1J+IakMqg="
-    },
-    "sops-nix": {
-      "type": "Git",
-      "repository": {
-        "type": "GitHub",
-        "owner": "Mic92",
-        "repo": "sops-nix"
-      },
-      "branch": "master",
-      "submodules": false,
-      "revision": "031cadb3ecf121a36c6808fd920bc7475e4215e7",
-      "url": "https://github.com/Mic92/sops-nix/archive/031cadb3ecf121a36c6808fd920bc7475e4215e7.tar.gz",
-      "hash": "sha256-aE8NIdGrZ/b9c6htSyYU7kl9tEXyLayCduCYMewX1Yw="
     }
   },
   "version": 8

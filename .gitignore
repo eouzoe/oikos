@@ -3,3 +3,9 @@ result-*
 *.qcow2
 .direnv/
 .devenv/
+.work-system/
+.work-system-rust/
+docs-local/
+notify.vsock*
+*.sock
+*.sock.old
