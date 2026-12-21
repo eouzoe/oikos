@@ -154,6 +154,28 @@ rollout trusts it declaratively; empty values disable it. Push access
 needs the token; pull access needs only the public signing key, so the
 cache content is verifiable on every machine before it is trusted.
 
+## Binary cache token
+
+The cache lives on Cachix (`oikos`). Push access needs one token, declared
+in `secretspec.toml` as `CACHIX_AUTH_TOKEN` and resolved at runtime only:
+
+1. Create the token at <https://app.cachix.org/personal-auth-tokens>
+   (the form enables the submit button only after both a Description and an
+   Expiration are set).
+2. Store it locally in `~/.secrets/oikos.env` (mode 600) as
+   `CACHIX_AUTH_TOKEN=...`; never commit it or paste it into Nix files.
+3. Mirror it into the GitHub repository secret of the same name so CI can
+   push. Local pushes run through SecretSpec:
+
+```sh
+nix-build -A pushCache -o result
+./result/bin/oikos-push-cache
+```
+
+Machines only need the cache's public signing key, declared per host in
+`facts.nix` (`binaryCacheUrl`/`binaryCacheKey`); no token ever reaches a
+machine.
+
 ## Trade-offs and roadmap
 
 - **VMM choice.** cloud-hypervisor via microvm.nix: it is the hypervisor
