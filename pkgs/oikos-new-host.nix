@@ -1,12 +1,12 @@
 { pkgs }:
 pkgs.writeShellApplication {
   name = "oikos-new-host";
-  runtimeInputs = with pkgs; [ coreutils ];
+  runtimeInputs = with pkgs; [ coreutils openssh ];
   text = ''
     set -euo pipefail
     name="''${1:?usage: oikos-new-host <hostname> [root-device]}"
     case "$name" in
-      ''|*[!a-z0-9-]*|/*) echo "invalid hostname: $name" >&2; exit 2 ;;
+      *[!a-z0-9-]*|/*) echo "invalid hostname: $name" >&2; exit 2 ;;
     esac
     if [ ! -d hosts/agent-001 ]; then
       echo "run from the oikos repository root" >&2

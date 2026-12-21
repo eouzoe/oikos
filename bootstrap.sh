@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
+# One-command migration: install Nix if missing, scaffold this machine's
+# host (agent layer only), build its home, and activate it.
+# Usage: ./bootstrap.sh [hostname]     (default: $HOSTNAME or "myhost")
+# Idempotent: re-running reuses an existing hosts/<name>/facts.nix.
 set -euo pipefail
+cd "$(dirname "$0")"
+t0=$SECONDS
+
 if ! command -v nix >/dev/null 2>&1; then
   case "$(uname -s)" in
     Linux)
@@ -23,10 +30,7 @@ if ! command -v nix >/dev/null 2>&1; then
       . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh 2>/dev/null || true
       export PATH="$HOME/.nix-profile/bin:$PATH"
       ;;
-    *)
-      echo "unsupported OS: $(uname -s)" >&2
-      exit 1
-      ;;
+    *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
   esac
 fi
 nix --version
@@ -35,4 +39,42 @@ conf="$HOME/.config/nix/nix.conf"
 for setting in "max-substitution-jobs = 128" "http-connections = 128" "download-buffer-size = 268435456" "http3 = true"; do
   grep -qxF "$setting" "$conf" 2>/dev/null || echo "$setting" >> "$conf"
 done
-echo "next: nix-build -A homes.<host> --argstr homeDirectory \"\$HOME\" -o result && ./result/activate"
+
+# --- scaffold hosts/<name>/facts.nix inline (no extra nix-build evaluation) ---
+name="${1:-${HOSTNAME:-myhost}}"
+name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')"
+[ -n "$name" ] || name=myhost
+dir="hosts/$name"
+if [ -f "$dir/facts.nix" ]; then
+  echo "host exists: $dir/facts.nix (reusing)"
+else
+  mkdir -p "$dir"
+  ssh_key=""
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    [ -f "$dir/id_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -C "$name@oikos" -f "$dir/id_ed25519"
+    ssh_key="$(cat "$dir/id_ed25519.pub")"
+  fi
+  cat > "$dir/facts.nix" <<EOF
+{
+  agentTools = [ ];
+  binaryCacheKey = "";
+  binaryCacheUrl = "";
+  fsType = "ext4";
+  homeUser = "$USER";
+  hostName = "$name";
+  rootDevice = "/dev/disk/by-id/REPLACE_ME";
+  sandboxTasks = [ ];
+  sshAuthorizedKey = "$ssh_key";
+  systemLayer = "none";
+}
+EOF
+  echo "scaffolded: $dir/facts.nix (add tools by name to agentTools to install more)"
+fi
+
+# --- build + activate in ONE nix evaluation (homeDirectory defaults to $HOME) ---
+echo "building homes.$name ..."
+nix-build -A "homes.$name" -o result
+./result/activate
+echo "done in $((SECONDS - t0))s: agent environment active for $USER (host: $name)"
+echo "optional: tools -> agentTools in $dir/facts.nix, then re-run ./bootstrap.sh"
+echo "optional NixOS layer: ./bootstrap.sh is agent-only; see README 'Verify the whole stack'"

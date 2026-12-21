@@ -1,7 +1,10 @@
 {
   sources ? import ./npins,
   system ? builtins.currentSystem,
-  homeDirectory ? "",
+  # Default to the evaluating user's $HOME so a bare
+  # `nix-build -A homes.<host>` works on any OS (macOS, containers, /root)
+  # without --argstr. Pass explicitly to override.
+  homeDirectory ? builtins.getEnv "HOME",
 }:
 let
   oikosLib = import ./lib.nix { inherit sources system; };

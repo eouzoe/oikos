@@ -1,7 +1,7 @@
 { lib, pkgs, envFiles, facts, homeDirectoryOverride, ... }:
 let
   settingsFiles = builtins.filter (f: f.relPath == "settings.json") envFiles;
-  settingsFile = builtins.head settingsFiles;
+  settingsFile = if settingsFiles == [ ] then null else builtins.head settingsFiles;
   otherFiles = builtins.filter (f: f.relPath != "settings.json") envFiles;
 in
 {

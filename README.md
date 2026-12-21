@@ -40,16 +40,16 @@ with Nix installed; no NixOS, devenv, or microVM required):
 ```sh
 git clone https://github.com/eouzoe/oikos
 cd oikos
-./bootstrap.sh   # installs Nix if missing (portable binary on Linux)
-nix-build -A newHost -o result
-./result/bin/oikos-new-host myhost
-nix-build -A homes.myhost --argstr homeDirectory "$HOME" -o result
-./result/activate
+./bootstrap.sh myhost   # one command, idempotent; hostname optional (defaults to $HOSTNAME)
 ```
 
-The scaffold captures your username, sets the remaining per-machine facts,
-and activation installs the environment content and your declared tools.
-Add tools by name to `agentTools` in the host's `facts.nix`.
+That installs Nix if missing (portable binary on Linux), scaffolds
+`hosts/myhost/facts.nix` with your username (agent layer only), builds
+`homes.myhost` in a single Nix evaluation (`homeDirectory` defaults to
+your `$HOME`), and activates it. Re-running reuses the existing host and
+re-activates. Add tools by name to `agentTools` in the host's `facts.nix`
+and re-run `./bootstrap.sh` to install them. An AI agent can drive the
+whole migration from that single command; no manual steps remain.
 
 **Verify the whole stack** (optional NixOS layer):
 
