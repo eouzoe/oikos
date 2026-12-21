@@ -22,9 +22,11 @@ pkgs.writeShellApplication {
       binaryCacheKey = "$cache_key";
       binaryCacheUrl = "$cache_url";
       fsType = "ext4";
+      homeUser = "agent";
       hostName = "$name";
       rootDevice = "$root_device";
       sandboxTasks = [ ];
+      systemLayer = "none";
     }
     EOF
     cp hosts/agent-001/configuration.nix "''${target_dir}/configuration.nix"

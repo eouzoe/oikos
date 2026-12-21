@@ -3,6 +3,28 @@ on:
   push:
   pull_request:
 jobs:
+  migrate-smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: |
+          case "$(uname)" in
+            Darwin) SMOKE_HOME="/Users/$USER/oikos-smoke" ;;
+            *) SMOKE_HOME="/home/$USER/oikos-smoke" ;;
+          esac
+          mkdir -p "$SMOKE_HOME"
+          nix-build -A homes.agent-001 --no-out-link --argstr homeDirectory "$SMOKE_HOME" -o /tmp/oikos-home-result
+          OLD=$HOME
+          export HOME="$SMOKE_HOME"
+          /tmp/oikos-home-result/activate
+          test -f "$SMOKE_HOME/.claude/CLAUDE.md"
+          test -f "$SMOKE_HOME/.claude/skills/example/SKILL.md"
+          test -f "$SMOKE_HOME/.claude/settings.json"
+          echo "migration smoke OK on $(uname)"
   check:
     runs-on: ubuntu-latest
     steps:
