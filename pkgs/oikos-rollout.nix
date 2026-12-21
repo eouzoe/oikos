@@ -11,9 +11,14 @@ pkgs.writeShellApplication {
   ];
   text = ''
     set -euo pipefail
-    system_path="${systemPath}"
-    status=0
-    for target in "$@"; do
+    canary_count=1
+    if [ "''${1:-}" = "--canary" ]; then
+      canary_count="$2"
+      shift 2
+    fi
+    system_path="''${OIKOS_SYSTEM_PATH:-${systemPath}}"
+    deploy_one() {
+      local target="$1"
       previous="$(ssh "$target" readlink /run/current-system || true)"
       nix copy --substitute-on-destination --to "ssh://''${target}" "$system_path"
       ssh "$target" "''${system_path}/bin/switch-to-configuration" switch
@@ -22,11 +27,24 @@ pkgs.writeShellApplication {
           ssh "$target" "''${previous}/bin/switch-to-configuration" switch || true
         fi
         echo "FAILED ''${target}" >&2
-        status=1
-        break
+        return 1
       fi
       echo "OK ''${target}"
+    }
+    remaining=("$@")
+    canary_targets=("''${remaining[@]:0:$canary_count}")
+    rest_targets=("''${remaining[@]:$canary_count}")
+    for target in "''${canary_targets[@]}"; do
+      deploy_one "$target"
     done
-    exit "$status"
+    if [ "''${#rest_targets[@]}" -gt 0 ]; then
+      if [ "''${OIKOS_ROLLOUT_CONTINUE:-}" != "1" ]; then
+        echo "canary done; rerun with OIKOS_ROLLOUT_CONTINUE=1 to roll out to: ''${rest_targets[*]}"
+        exit 0
+      fi
+      for target in "''${rest_targets[@]}"; do
+        deploy_one "$target"
+      done
+    fi
   '';
 }

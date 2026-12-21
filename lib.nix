@@ -1,6 +1,5 @@
 { sources }:
 let
-  pkgs = import sources.nixpkgs { system = "x86_64-linux"; };
   collectEnvFiles =
     dir: rel:
     builtins.concatMap (
@@ -32,5 +31,5 @@ let
     };
 in
 {
-  inherit evalHost envFiles pkgs;
+  inherit evalHost envFiles;
 }

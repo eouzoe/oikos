@@ -20,7 +20,6 @@ let
     ) (builtins.filter (d: d != "") topDirs);
 in
 {
-
   environment.etc = builtins.listToAttrs (
     map (f: {
       name = "oikos/claude/${f.relPath}";
@@ -58,7 +57,7 @@ in
       set -eu
       if [ -f /workspace/.oikos-command ]; then
         set +e
-        PATH="/etc/profiles/per-user/task/bin:/run/current-system/sw:$PATH" ${pkgs.util-linux}/bin/runuser -u task -- ${pkgs.coreutils}/bin/timeout 150 /bin/sh -c "$(cat /workspace/.oikos-command)" > /workspace/.oikos-output.log 2>&1
+        PATH="/run/current-system/sw:$PATH" ${pkgs.util-linux}/bin/runuser -u task -- ${pkgs.coreutils}/bin/timeout 150 /bin/sh -c "$(cat /workspace/.oikos-command)" > /workspace/.oikos-output.log 2>&1
         echo $? > /workspace/.oikos-status
         set -e
       fi

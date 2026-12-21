@@ -18,6 +18,7 @@ in
   rollout = pkgs.callPackage ./pkgs/oikos-rollout.nix {
     systemPath = hosts.agent-001.system;
   };
+  newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
   vms = builtins.mapAttrs (_: eval: eval.vm) hosts;
   shell = pkgs.mkShell {
     packages = with pkgs; [ npins ];
