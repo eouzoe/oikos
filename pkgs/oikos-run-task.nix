@@ -23,12 +23,12 @@ pkgs.writeShellApplication {
     fi
     printf '%s' ${lib.escapeShellArg task.command} > "''${workspace_dir}/.oikos-command"
     started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    systemctl start microvm@task.service
+    systemctl start microvm@${task.name}.service
     deadline=$((SECONDS + ${toString task.timeoutSeconds}))
     while [ ! -f "''${workspace_dir}/.oikos-status" ] && [ $SECONDS -lt $deadline ]; do
       sleep 2
     done
-    systemctl stop microvm@task.service || true
+    systemctl stop microvm@${task.name}.service || true
     guest_status=""
     if [ -f "''${workspace_dir}/.oikos-status" ]; then
       guest_status="$(tr -d ' \r\n' < "''${workspace_dir}/.oikos-status")"

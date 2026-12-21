@@ -44,7 +44,6 @@ in
       tag = "workspace";
     }
   ];
-  microvm.storeOnDisk = false;
   microvm.vcpu = vcpu;
 
   networking.hostName = "task";
@@ -63,7 +62,6 @@ in
         echo $? > /workspace/.oikos-status
         set -e
       fi
-      systemctl poweroff
     '';
   };
   systemd.tmpfiles.rules = [
