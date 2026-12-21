@@ -40,6 +40,7 @@ with Nix installed; no NixOS, devenv, or microVM required):
 ```sh
 git clone https://github.com/eouzoe/oikos
 cd oikos
+./bootstrap.sh   # installs Nix if missing (portable binary on Linux)
 nix-build -A newHost -o result
 ./result/bin/oikos-new-host myhost
 nix-build -A homes.myhost --argstr homeDirectory "$HOME" -o result
@@ -211,9 +212,11 @@ in `secretspec.toml` as `CACHIX_AUTH_TOKEN` and resolved at runtime only:
    Expiration are set).
 2. Store it locally in `~/.secrets/oikos.env` (mode 600) as
    `CACHIX_AUTH_TOKEN=...`; never commit it or paste it into Nix files.
-3. Mirror it into your fork's GitHub repository secret of the same name so
-   your CI can push to your cache. Local pushes through SecretSpec work
-   too, and are the way to seed the cache by hand:
+3. Optionally mirror it into your fork's GitHub repository secret of the
+   same name so your CI can push to your cache. The token is optional
+   everywhere: without one, pushes are skipped and builds simply
+   substitute from public caches. Local pushes through SecretSpec seed
+   the cache by hand:
 
 ```sh
 nix-build -A pushCaches.agent-001 -o result

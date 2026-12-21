@@ -18,6 +18,11 @@ pkgs.writeShellApplication {
     if [ "$built_path" != "${systemPath}" ]; then
       echo "warning: built $built_path, baked $systemPath" >&2
     fi
+    token="$(secretspec get CACHIX_AUTH_TOKEN 2>/dev/null || true)"
+    if [ -z "$token" ]; then
+      echo "no CACHIX_AUTH_TOKEN configured; skipping cache push (build still substitutes from public caches)"
+      exit 0
+    fi
     secretspec run -- cachix push "''${CACHIX_CACHE:-oikos}" "$built_path"
   '';
 }
