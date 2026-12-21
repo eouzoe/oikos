@@ -1,5 +1,6 @@
 {
   pkgs,
+  repoRoot,
   systemPath,
 }:
 pkgs.writeShellApplication {
@@ -12,11 +13,11 @@ pkgs.writeShellApplication {
   ];
   text = ''
     set -euo pipefail
-    cd "''${OIKOS_REPO_ROOT:-.}"
+    cd "${repoRoot}"
     built_path="$(nix-build --no-out-link -A systems.agent-001)"
     if [ "$built_path" != "${systemPath}" ]; then
       echo "warning: built $built_path, baked $systemPath" >&2
     fi
-    secretspec run -- cachix push oikos "$built_path"
+    secretspec run -- cachix push "''${CACHIX_CACHE:-oikos}" "$built_path"
   '';
 }

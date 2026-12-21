@@ -10,13 +10,19 @@ pkgs.writeShellApplication {
     coreutils
     jq
     systemd
+    util-linux
   ];
   text = ''
     set -euo pipefail
     state_dir="/var/lib/oikos/tasks/${task.name}"
     accounts_root="/var/lib/oikos/accounts"
     workspace_dir="''${state_dir}/workspace"
+    exec 9>"$state_dir/.lock"
+    flock -n 9 || { echo "task already running: ${task.name}" >&2; exit 75; }
+    trap 'rm -rf "$workspace_dir"' EXIT
     mkdir -p "$workspace_dir/creds"
+    chmod 0700 "$workspace_dir"
+    rm -f "$workspace_dir/.oikos-status" "$workspace_dir/.oikos-output.log"
     cp -r ${workspaceStaging}/. "$workspace_dir/"
     if [ -f "''${accounts_root}/${task.account}.json" ]; then
       install -m 0644 "''${accounts_root}/${task.account}.json" "''${workspace_dir}/creds/claude-credentials.json"
@@ -32,7 +38,14 @@ pkgs.writeShellApplication {
     systemctl stop microvm@${task.name}.service || true
     guest_status=""
     if [ -f "''${workspace_dir}/.oikos-status" ]; then
-      guest_status="$(tr -d ' \r\n' < "''${workspace_dir}/.oikos-status")"
+      candidate="$(tr -d ' \r\n' < "''${workspace_dir}/.oikos-status")"
+      if [ -z "$candidate" ]; then
+        guest_status=""
+      elif case "$candidate" in *[!0-9]*) false ;; *) true ;; esac; then
+        guest_status="$candidate"
+      else
+        guest_status=""
+      fi
     fi
     if [ -s "''${workspace_dir}/.oikos-output.log" ]; then
       cp "''${workspace_dir}/.oikos-output.log" "''${state_dir}/output.log"

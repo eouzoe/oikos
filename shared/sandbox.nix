@@ -28,6 +28,7 @@ in
           envFiles = oikosLib.envFiles;
           memMib = task.memMib;
           taskName = task.name;
+          taskTimeoutSeconds = task.timeoutSeconds;
           vcpu = task.vcpu;
         };
         config = import ./task-guest.nix;

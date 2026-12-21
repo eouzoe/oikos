@@ -10,6 +10,8 @@ let
       in
       if (builtins.readDir dir).${name} == "directory" then
         collectEnvFiles path relPath
+      else if (builtins.readDir dir).${name} == "symlink" then
+        [ ]
       else
         [
           {

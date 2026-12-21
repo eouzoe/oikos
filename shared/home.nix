@@ -1,10 +1,10 @@
 { lib, pkgs, envFiles, facts, homeDirectoryOverride, ... }:
 let
-  settingsFile = builtins.head (
-    builtins.filter (f: f.relPath == "settings.json") envFiles
-  );
+  settingsFiles = builtins.filter (f: f.relPath == "settings.json") envFiles;
+  settingsFile = builtins.head settingsFiles;
   otherFiles = builtins.filter (f: f.relPath != "settings.json") envFiles;
 in
+assert builtins.length settingsFiles == 1;
 {
   home.file = builtins.listToAttrs (
     map (f: {

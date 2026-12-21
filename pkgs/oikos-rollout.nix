@@ -16,9 +16,17 @@ pkgs.writeShellApplication {
       canary_count="$2"
       shift 2
     fi
+    case "$canary_count" in
+      ''|*[!0-9]*) echo "invalid --canary value: $canary_count" >&2; exit 2 ;;
+    esac
     system_path="''${OIKOS_SYSTEM_PATH:-${systemPath}}"
+    case "$system_path" in
+      /nix/store/*) ;;
+      *) echo "invalid system path: $system_path" >&2; exit 2 ;;
+    esac
     deploy_one() {
       local target="$1"
+      local previous
       previous="$(ssh "$target" readlink /run/current-system || true)"
       nix copy --substitute-on-destination --to "ssh://''${target}" "$system_path"
       ssh "$target" "''${system_path}/bin/switch-to-configuration" switch

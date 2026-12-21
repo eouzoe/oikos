@@ -5,8 +5,15 @@ pkgs.writeShellApplication {
   text = ''
     set -euo pipefail
     name="''${1:?usage: oikos-new-host <hostname> [root-device]}"
+    case "$name" in
+      ''|*[!a-z0-9-]*|/*) echo "invalid hostname: $name" >&2; exit 2 ;;
+    esac
     hosts_dir="hosts"
     target_dir="''${hosts_dir}/''${name}"
+    if [ -e "$target_dir" ]; then
+      echo "host already exists: $target_dir" >&2
+      exit 1
+    fi
     mkdir -p "$target_dir"
     root_device="''${2:-}"
     if [ -z "$root_device" ]; then

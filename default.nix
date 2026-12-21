@@ -40,6 +40,7 @@ in
   };
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
   pushCache = pkgs.callPackage ./pkgs/oikos-push-cache.nix {
+    repoRoot = ./.;
     systemPath = evalHosts.agent-001.system;
   };
   shell = pkgs.mkShell {

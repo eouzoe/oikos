@@ -1,4 +1,4 @@
-{ lib, pkgs, sources, envFiles, memMib, taskName, vcpu, ... }:
+{ lib, pkgs, sources, envFiles, memMib, taskName, taskTimeoutSeconds, vcpu, ... }:
 let
   topFiles = builtins.filter (f: !(lib.hasInfix "/" f.relPath)) envFiles;
   topDirs =
@@ -61,7 +61,7 @@ in
       set -eu
       if [ -f /workspace/.oikos-command ]; then
         set +e
-        PATH="/run/current-system/sw:$PATH" ${pkgs.util-linux}/bin/runuser -u task -- ${pkgs.coreutils}/bin/timeout 150 /bin/sh -c "$(cat /workspace/.oikos-command)" > /workspace/.oikos-output.log 2>&1
+        PATH="/run/current-system/sw:$PATH" ${pkgs.util-linux}/bin/runuser -u task -- ${pkgs.coreutils}/bin/timeout ${toString taskTimeoutSeconds} /bin/sh -c "$(cat /workspace/.oikos-command)" > /workspace/.oikos-output.log 2>&1
         echo $? > /workspace/.oikos-status
         set -e
       fi

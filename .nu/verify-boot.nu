@@ -7,7 +7,6 @@ def main [] {
     exit 1
   }
   let vm_path = ($vm.stdout | str trim)
-  let boot_log = "/tmp/opencode/oikos-vm-boot.log"
   let boot = (^timeout 45 $"($vm_path)/bin/run-agent-001-vm" o+e>| complete)
   let seconds = (((date now | into int) - ($started | into int)) / 1000000000)
   print $"boot exit=($boot.exit_code) seconds=($seconds)"
