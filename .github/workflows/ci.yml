@@ -27,10 +27,7 @@ jobs:
             *) SMOKE_HOME="/home/$USER/oikos-smoke" ;;
           esac
           mkdir -p "$SMOKE_HOME"
-          nix-build -A homes.agent-001 --no-out-link --argstr homeDirectory "$SMOKE_HOME" -o /tmp/oikos-home-result
-          export HOME="$SMOKE_HOME"
-          export USER=agent
-          /tmp/oikos-home-result/activate
+          HOME="$SMOKE_HOME" ./bootstrap.sh smokehost
           test -f "$SMOKE_HOME/.claude/CLAUDE.md"
           test -f "$SMOKE_HOME/.claude/skills/example/SKILL.md"
           test -f "$SMOKE_HOME/.claude/settings.json"

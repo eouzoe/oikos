@@ -7,6 +7,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 t0=$SECONDS
 
+if [ ! -f default.nix ]; then
+  repo_url="${OIKOS_REPO_URL:-https://github.com/eouzoe/oikos}"
+  dest="${OIKOS_DIR:-$HOME/oikos}"
+  echo "no repository found here; fetching $repo_url into $dest"
+  mkdir -p "$dest"
+  curl -fsSL "$repo_url/archive/refs/heads/master.tar.gz" | tar xz -C "$dest" --strip-components=1
+  cd "$dest"
+  exec ./bootstrap.sh "$@"
+fi
+
 if ! command -v nix >/dev/null 2>&1; then
   case "$(uname -s)" in
     Linux)
@@ -26,9 +36,15 @@ if ! command -v nix >/dev/null 2>&1; then
       export PATH="$HOME/.local/bin:$PATH"
       ;;
     Darwin)
+      echo "the macOS installer may ask for your password once"
       curl -fsSL https://install.determinate.systems/nix | sh -s -- install --no-confirm
       . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh 2>/dev/null || true
       export PATH="$HOME/.nix-profile/bin:$PATH"
+      ;;
+    MINGW*|MSYS*|CYGWIN*)
+      echo "native Windows is not supported; run this inside WSL2 (Ubuntu or any Linux distro):" >&2
+      echo "  wsl --install -d Ubuntu   # then re-run this script inside WSL" >&2
+      exit 1
       ;;
     *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
   esac
@@ -90,5 +106,6 @@ echo "building homes.$name ..."
 nix-build -A "homes.$name" -o result
 ./result/activate
 echo "done in $((SECONDS - t0))s: agent environment active for $USER (host: $name)"
+echo "one-time per machine: log in to your coding agent (for example run: claude) and complete its sign-in"
 echo "optional: tools -> agentTools in $dir/facts.nix, then re-run ./bootstrap.sh"
 echo "optional NixOS layer: ./bootstrap.sh is agent-only; see README 'Verify the whole stack'"
