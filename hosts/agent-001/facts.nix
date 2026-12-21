@@ -7,5 +7,6 @@
   hostName = "agent-001";
   rootDevice = "/dev/disk/by-id/REPLACE_ME";
   sandboxTasks = [ (import ../../tasks/example.nix) ];
+  sshAuthorizedKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourOwnKey00000000000000 ops@agent-001";
   systemLayer = "nixos";
 }

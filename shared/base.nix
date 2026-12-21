@@ -41,11 +41,7 @@
   users.users.ops = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourOwnKey00000000000000 ops@agent-001"
-    ];
+    openssh.authorizedKeys.keys = [ facts.sshAuthorizedKey ];
   };
-  users.users.root.openssh.authorizedKeys.keys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourOwnKey00000000000000 ops@agent-001"
-  ];
+  users.users.root.openssh.authorizedKeys.keys = [ facts.sshAuthorizedKey ];
 }

@@ -25,6 +25,10 @@ pkgs.writeShellApplication {
       root_device="/dev/disk/by-id/REPLACE_ME"
     fi
     home_user="''${OIKOS_HOME_USER:-$USER}"
+    if [ ! -f "$target_dir/id_ed25519" ]; then
+      ssh-keygen -t ed25519 -N "" -C "''${name}@oikos" -f "$target_dir/id_ed25519" >/dev/null
+    fi
+    ssh_key="$(cat "$target_dir/id_ed25519.pub")"
     cache_url="''${OIKOS_CACHE_URL:-}"
     cache_key="''${OIKOS_CACHE_KEY:-}"
     cat > "''${target_dir}/facts.nix" <<EOF
@@ -37,6 +41,7 @@ pkgs.writeShellApplication {
       hostName = "$name";
       rootDevice = "$root_device";
       sandboxTasks = [ ];
+      sshAuthorizedKey = "$ssh_key";
       systemLayer = "none";
     }
     EOF

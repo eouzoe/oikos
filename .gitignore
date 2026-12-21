@@ -6,6 +6,7 @@ result-*
 .work-system/
 .work-system-rust/
 docs-local/
+hosts/*/id_ed25519
 notify.vsock*
 *.sock
 *.sock.old
