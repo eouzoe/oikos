@@ -18,10 +18,15 @@ let
     _: facts: (facts.systemLayer or "none") == "nixos"
   ) hostFacts;
   evalHosts = builtins.mapAttrs (name: _: oikosLib.evalHost name) nixosHosts;
+  homePkgs = import sources.nixpkgs {
+    inherit system;
+    config.allowUnfreePredicate =
+      pkg: pkgs.lib.getName pkg == "claude-code";
+  };
   homes = builtins.mapAttrs (
     name: facts:
     (hmLib.homeManagerConfiguration {
-      inherit pkgs;
+      pkgs = homePkgs;
       modules = [ ./shared/home.nix ];
       extraSpecialArgs = {
         envFiles = oikosLib.envFiles;
@@ -35,14 +40,20 @@ in
   systems = builtins.mapAttrs (_: eval: eval.system) evalHosts;
   vms = builtins.mapAttrs (_: eval: eval.vm) evalHosts;
   inherit homes;
-  rollout = pkgs.callPackage ./pkgs/oikos-rollout.nix {
-    systemPath = evalHosts.agent-001.system;
-  };
+  rollouts = builtins.mapAttrs (
+    _: eval:
+    pkgs.callPackage ./pkgs/oikos-rollout.nix {
+      systemPath = eval.system;
+    }
+  ) evalHosts;
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
-  pushCache = pkgs.callPackage ./pkgs/oikos-push-cache.nix {
-    repoRoot = ./.;
-    systemPath = evalHosts.agent-001.system;
-  };
+  pushCaches = builtins.mapAttrs (
+    _: eval:
+    pkgs.callPackage ./pkgs/oikos-push-cache.nix {
+      repoRoot = ./.;
+      systemPath = eval.system;
+    }
+  ) evalHosts;
   shell = pkgs.mkShell {
     packages = with pkgs; [ npins ];
   };

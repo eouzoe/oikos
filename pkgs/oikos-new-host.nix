@@ -24,14 +24,16 @@ pkgs.writeShellApplication {
       echo "no root device given; pass it as argument 2 or OIKOS_ROOT_DEVICE" >&2
       root_device="/dev/disk/by-id/REPLACE_ME"
     fi
+    home_user="''${OIKOS_HOME_USER:-$USER}"
     cache_url="''${OIKOS_CACHE_URL:-}"
     cache_key="''${OIKOS_CACHE_KEY:-}"
     cat > "''${target_dir}/facts.nix" <<EOF
     {
+      agentTools = [ ];
       binaryCacheKey = "$cache_key";
       binaryCacheUrl = "$cache_url";
       fsType = "ext4";
-      homeUser = "agent";
+      homeUser = "$home_user";
       hostName = "$name";
       rootDevice = "$root_device";
       sandboxTasks = [ ];

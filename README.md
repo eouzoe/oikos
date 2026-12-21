@@ -34,11 +34,25 @@ The environment ought to be:
 
 ## Quick start
 
-**Verify the whole stack:**
+**Migrate your agent environment to a new machine** (any operating system
+with Nix installed; no NixOS, devenv, or microVM required):
 
 ```sh
 git clone https://github.com/eouzoe/oikos
 cd oikos
+nix-build -A newHost -o result
+./result/bin/oikos-new-host myhost
+nix-build -A homes.myhost --argstr homeDirectory "$HOME" -o result
+./result/activate
+```
+
+The scaffold captures your username, sets the remaining per-machine facts,
+and activation installs the environment content and your declared tools.
+Add tools by name to `agentTools` in the host's `facts.nix`.
+
+**Verify the whole stack** (optional NixOS layer):
+
+```sh
 nix-build -A systems.agent-001 --no-out-link
 nix-build -A vms.agent-001
 ./result/bin/run-agent-001-vm
@@ -78,8 +92,9 @@ oikos-run-task-example
 nix-shell -A shell          # development shell with npins
 npins update                # move the pins
 npins verify                # prove the pins still hash correctly
-nix-build -A systems.agent-001 --no-out-link   # build a machine
-nix-build -A rollout -o result                 # staged rollout tool
+nix-build -A homes.agent-001 --no-out-link     # build the agent home (any OS)
+nix-build -A systems.agent-001 --no-out-link   # build a NixOS machine (optional)
+nix-build -A rollouts.agent-001 -o result      # staged rollout tool (optional)
 ./result/bin/oikos-rollout --canary 1 root@host-a
 OIKOS_ROLLOUT_CONTINUE=1 ./result/bin/oikos-rollout root@host-b
 ```
@@ -201,7 +216,7 @@ in `secretspec.toml` as `CACHIX_AUTH_TOKEN` and resolved at runtime only:
    too, and are the way to seed the cache by hand:
 
 ```sh
-nix-build -A pushCache -o result
+nix-build -A pushCaches.agent-001 -o result
 ./result/bin/oikos-push-cache
 ```
 

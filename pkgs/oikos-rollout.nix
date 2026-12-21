@@ -16,8 +16,12 @@ pkgs.writeShellApplication {
       canary_count="$2"
       shift 2
     fi
+    if [ -z "$canary_count" ]; then
+      echo "invalid --canary value: $canary_count" >&2
+      exit 2
+    fi
     case "$canary_count" in
-      ''|*[!0-9]*) echo "invalid --canary value: $canary_count" >&2; exit 2 ;;
+      *[!0-9]*) echo "invalid --canary value: $canary_count" >&2; exit 2 ;;
     esac
     system_path="''${OIKOS_SYSTEM_PATH:-${systemPath}}"
     case "$system_path" in

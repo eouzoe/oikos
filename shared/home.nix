@@ -12,6 +12,8 @@ in
     }) otherFiles
   );
 
+  home.packages = map (name: pkgs.${name}) (facts.agentTools or [ ]);
+
   home.username = facts.homeUser;
   home.homeDirectory =
     if homeDirectoryOverride != "" then
