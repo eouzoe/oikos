@@ -1,0 +1,13 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: nix-build -A systems.agent-001 --no-out-link
+      - run: nix-build -A taskRunner --no-out-link
+      - run: bash -n scripts/rollout.sh scripts/run-task.sh
