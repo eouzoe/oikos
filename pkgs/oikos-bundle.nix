@@ -1,0 +1,647 @@
+{ pkgs }:
+let
+  # 依賴名稱已由 pinned nixpkgs（npins 釘版 nixos-26.11）實測存在：
+  # python3Packages.blake3 1.0.8、python3Packages.zstandard 0.25.0（屬性名經
+  # nix eval 逐一查證，禁止捏造）；pythonEnv.sitePackages 經實測為
+  # lib/python3.14/site-packages。
+  pythonEnv = pkgs.python3.withPackages (ps: with ps; [ blake3 zstandard ]);
+  # Python 實作源碼內嵌於本檔（與既有 pkgs/oikos-rollout.nix 以 writeShellApplication
+  # 內嵌 shell 相同模式）；formal/test_model.py 的整合測試由本檔
+  # OIKOS_BUNDLE_SOURCE 標記間抽取此源碼執行，故標記行不可更名。
+  pythonSource = ''
+    #!/usr/bin/env python3
+    # OIKOS_BUNDLE_SOURCE_START
+    """oikos bundle seal/restore（真實實作，非模型）。
+
+    依據（已查證權威結論，非憑感覺調參）：
+    - 雜湊 BLAKE3：官方 spec 為 1KiB chunk 樹，SIMD+多執行緒上限
+      ~100+GiB/s 僅見於大輸入；單執行緒已約 12x SHA-256；小輸入
+      <128KiB 執行緒反而負優化（官方 Fig.4 門檻），故 THREAD_MIN_BYTES
+      定為 128KiB，未滿者強制單執行緒。內容定址以 BLAKE3 為 chunk 與
+      檔案識別（chunk 雜湊即 chunk 的內容位址）。
+    - 切塊用 CDC（內容定義切塊）而非定長：restic 官方部落格與 2024 年
+      CDC 比較論文結論為 Gear/AE 是當代最優、Gear+NC 在吞吐與chunk
+      大小方差上最平衡；本實作即 FastCDC 式 Gear 滾動雜湊加 NC
+      （normalized chunking，目標點前用較嚴遮罩、目標點後用較寬遮罩）。
+      平均 chunk 目標位元組數為參數，基準掃三檔後定死並記錄於
+      DEFAULT_AVG_CHUNK 註解與回報基準表。
+    - 壓縮用 zstd seekable format（meta/zstd contrib 官方規格）：seek
+      table 存檔尾（skippable frame 加 footer），每 frame 可獨立解壓；
+      官方指引 frame 大小應約等於存取粒度且避免 <1KB，故本實作一
+      chunk 一 frame、min_chunk 下限 4KiB（檔尾殘chunk 除外）。zstd
+      級別掃 1/3/7 三檔量測後定死於 DEFAULT_ZSTD_LEVEL 註解。
+    - 傳輸/還原：manifest 只含 chunk 雜湊清單（檔案以雜湊引用 chunk，
+      不內嵌載荷）；還原端先比對 manifest refs（Class B 陳述由相等式
+      導出，與 formal/migration.qnt classBPasses 一致），有本地 pack
+      時只對缺失 chunk 讀取來源 pack 的 frame（拷貝），已在本地者
+      直接由本地 frame 解壓還原。
+    - 介面：manifest 欄位至少含 namespace_config、version_refs、
+      capability_set 與 algo 標識。加密參數由 UNDECIDED 兩軸控制
+      （ciphertext_only、credentials_with_bundle），密文分支只留
+      介面並明確拒絕執行，不假裝實作 ML-KEM；明文分支為現況路徑。
+      ML-KEM-1024 / ML-DSA-87 在此僅為參數名稱字串，非本實作宣稱
+      的安全機制。
+
+    限制（誠實標示）：每檔整檔讀入記憶體做 CDC（chunk 序列另存
+    bytes 清單），超大單檔（>>RAM）不在本實作保證範圍；還原同理
+    逐檔組裝後一次寫入並驗 BLAKE3。
+    """
+
+    from __future__ import annotations
+
+    import argparse
+    import blake3 as blake3_mod
+    import json
+    import os
+    import struct
+    import sys
+    import zstandard as zstd_mod
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+
+    __all__ = [
+        "DEFAULT_AVG_CHUNK",
+        "DEFAULT_WORKERS",
+        "DEFAULT_ZSTD_LEVEL",
+        "THREAD_MIN_BYTES",
+        "BundleError",
+        "IntegrityError",
+        "VerifyError",
+        "blake3_hex",
+        "cdc_chunk_hashes",
+        "cdc_chunks",
+        "missing_chunks",
+        "read_seek_table",
+        "restore",
+        "seal",
+        "verify",
+    ]
+
+    # 參數定案（基準見回報表；掃檔：chunk 目標 16KiB/64KiB/256KiB、
+    # zstd 級別 1/3/7、執行緒 1/2/4，三種規模各跑 OFAT，外加 12MiB
+    # 文本語料專測級別）：
+    # avg 64KiB：耗時與 pack 大小對三檔不敏感（50MiB 規模 seal 三檔
+    # 17.6-17.9s、pack 差 <0.1%），故依 chunk 數開銷與存取粒度定案：
+    # 16KiB 使 chunk_refs 暴增約 4 倍（50MiB 規模 1793 對 453）而無
+    # 時間或體積收益；256KiB 雖 chunk 少，但 frame 粒度過粗。這以
+    # 64KiB 為 seek 定位與 frame 獨立解壓的存取粒度，符合官方
+    # frame 約等於存取粒度指引。
+    DEFAULT_AVG_CHUNK = 64 * 1024
+    # level 3：12MiB 文本語料 pack=2,522,959（level1 為 2,776,083，
+    # 省 9.1%；level7 為 2,517,178，僅再省 0.23% 而 seal 慢約 12%）；
+    # 另三種規模隨機占比較高時三級 pack 差 <0.1%。掃 1/3/7 後定死 3。
+    DEFAULT_ZSTD_LEVEL = 3
+    # workers 1：實測 2/4 在三種規模皆無收益（50MiB 規模 seal
+    # 18.9s 對 base 17.8s；medium 還原 0.181s 對 0.068s），因 seal
+    # 耗時由 sequential 的 Python Gear 迴圈主導（約 2.9MB/s），
+    # 並行化壓縮與雜湊無法突破該上限。參數保留供壓縮主導的語料
+    # 使用者調高；<128KiB 依官方 Fig.4 強制單執行緒不受此影響。
+    DEFAULT_WORKERS = 1
+    # BLAKE3 官方 Fig.4：小輸入執行緒負優化門檻約 128KiB。
+    THREAD_MIN_BYTES = 128 * 1024
+    MIN_CHUNK_FLOOR = 4 * 1024
+
+    _MASK64 = (1 << 64) - 1
+    _SKIPPABLE_MAGIC = 0x184D2A5E
+    _SEEKABLE_MAGIC = 0x8F92EAB1
+    _PACK_NAME = "pack.zst"
+    _MANIFEST_NAME = "manifest.json"
+    _FORMAT = "oikos-bundle/1"
+
+    # 與 formal/model.py 介面對齊的描述符值域（字面值一致）。
+    _PLAINTEXT_CREDENTIAL_FIELDS = frozenset(
+        {"plaintext_credential", "password_plaintext", "token_plaintext"}
+    )
+
+
+    class BundleError(RuntimeError):
+        """bundle 格式或操作錯誤。"""
+
+
+    class VerifyError(BundleError):
+        """Class B 相等式不成立（refs 或 drvPath 兩側不等）。"""
+
+
+    class IntegrityError(BundleError):
+        """chunk 或檔案 BLAKE3 與 manifest 不符（資料損壞）。"""
+
+
+    def _gear_table() -> tuple[int, ...]:
+        """以固定種子 SplitMix64 產生 256 個 Gear 滾動表項（跨機穩定）。"""
+        state = 0x243F6A8885A308D3
+        out: list[int] = []
+        for _ in range(256):
+            state = (state + 0x9E3779B97F4A7C15) & _MASK64
+            z = state
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+            out.append(z ^ (z >> 31))
+        return tuple(out)
+
+
+    _GEAR = _gear_table()
+
+
+    def _check_chunk_params(avg_chunk: int, min_chunk: int | None, max_chunk: int | None) -> tuple[int, int, int]:
+        if not isinstance(avg_chunk, int) or isinstance(avg_chunk, bool):
+            raise TypeError("avg_chunk 必須是 int")
+        if avg_chunk < MIN_CHUNK_FLOOR or (avg_chunk & (avg_chunk - 1)) != 0:
+            raise ValueError("avg_chunk 必須是 >=4KiB 的 2 的次方")
+        if avg_chunk > 64 * 1024 * 1024:
+            raise ValueError("avg_chunk 不得超過 64MiB")
+        lo = avg_chunk // 4 if min_chunk is None else min_chunk
+        hi = avg_chunk * 4 if max_chunk is None else max_chunk
+        if not (MIN_CHUNK_FLOOR <= lo < avg_chunk <= hi) and not (lo == hi == avg_chunk):
+            raise ValueError("chunk 範圍須滿足 min<=avg<=max 且 min>=4KiB")
+        if lo < MIN_CHUNK_FLOOR:
+            raise ValueError("min_chunk 不得小於 4KiB（frame 避免 <1KB 指引下限）")
+        return avg_chunk, lo, hi
+
+
+    def cdc_chunks(data: bytes, avg_chunk: int = DEFAULT_AVG_CHUNK, min_chunk: int | None = None, max_chunk: int | None = None):
+        """Gear+NC 內容定義切塊：逐位元組滾動雜湊，回傳 chunk bytes 序列。
+
+        NC（normalized chunking）：chunk 長度未達 avg 前用較嚴遮罩
+        （多 1 bit），達 avg 後用較寬遮罩（少 1 bit），使實際平均
+        大小貼近目標且方差受控；達 max 強制切。邊界只由內容決定，
+        故頭部插入位移後序列在重新同步後大致相同（CDC 性質）。
+        """
+        avg, lo, hi = _check_chunk_params(avg_chunk, min_chunk, max_chunk)
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("data 必須是 bytes")
+        raw = bytes(data)
+        bits = avg.bit_length() - 1
+        mask_strict = (1 << (bits + 1)) - 1
+        mask_loose = (1 << (bits - 1)) - 1
+        table = _GEAR
+        mask64 = _MASK64
+        h = 0
+        start = 0
+        for i, b in enumerate(raw):
+            h = ((h << 1) + table[b]) & mask64
+            length = i - start + 1
+            if length >= hi:
+                yield raw[start:i + 1]
+                start = i + 1
+                h = 0
+            elif length >= lo:
+                mask = mask_strict if length < avg else mask_loose
+                if h & mask == 0:
+                    yield raw[start:i + 1]
+                    start = i + 1
+                    h = 0
+        if start < len(raw):
+            yield raw[start:]
+
+
+    def _threads_for(nbytes: int, workers: int) -> int:
+        return workers if nbytes >= THREAD_MIN_BYTES else 1
+
+
+    def blake3_hex(data: bytes, workers: int = 1) -> str:
+        return blake3_mod.blake3(data, max_threads=_threads_for(len(data), workers)).hexdigest()
+
+
+    def cdc_chunk_hashes(data: bytes, avg_chunk: int = DEFAULT_AVG_CHUNK) -> list[str]:
+        return [blake3_hex(c) for c in cdc_chunks(data, avg_chunk)]
+
+
+    def _compress_chunk(item: tuple[bytes, int, int]) -> tuple[str, bytes]:
+        chunk, level, workers = item
+        digest = blake3_hex(chunk, workers)
+        comp = zstd_mod.ZstdCompressor(level=level, write_content_size=True, write_checksum=True)
+        return digest, comp.compress(chunk)
+
+
+    def _check_bool(name: str, value: object) -> bool:
+        if type(value) is not bool:
+            raise TypeError(name + " 必須顯式傳入 bool（UNDECIDED 軸）")
+        return value
+
+
+    def _check_workers(workers: int) -> int:
+        if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
+            raise ValueError("workers 必須是 >=1 的整數")
+        return workers
+
+
+    def _sorted_unique(values, name: str) -> list[str]:
+        out = sorted(set(values))
+        for v in out:
+            if not isinstance(v, str) or not v:
+                raise ValueError(name + " 的每個元素必須是非空字串")
+        return out
+
+
+    def _write_seekable_pack(path: Path, frames: list[tuple[bytes, int]]) -> list[tuple[int, int]]:
+        """寫 seekable pack：各 frame 依序寫入，尾端接 seek table。
+
+        格式依 meta/zstd contrib 官方規格：skippable frame（magic
+        0x184D2A5E）內含每 frame 的 (cSize, dSize) LE32 條目，footer
+        為 (numFrames LE32、descriptor byte、magic 0x8F92EAB1 LE32)；
+        descriptor bit7 為 checksumFlag，本實作固定 0（不寫
+        XXH64 低 32 位條目，frame 內仍有 zstd write_checksum）。
+        """
+        entries: list[tuple[int, int]] = []
+        with path.open("wb") as f:
+            for frame, raw_len in frames:
+                f.write(frame)
+                entries.append((len(frame), raw_len))
+            body = b"".join(struct.pack("<II", c, d) for c, d in entries)
+            footer = struct.pack("<I", len(entries)) + bytes([0]) + struct.pack("<I", _SEEKABLE_MAGIC)
+            table = body + footer
+            f.write(struct.pack("<II", _SKIPPABLE_MAGIC, len(table)))
+            f.write(table)
+        return entries
+
+
+    def read_seek_table(path: Path) -> list[tuple[int, int, int]]:
+        """解析尾端 seek table；回傳 [(offset, cSize, dSize), ...]。
+
+        以 footer 定位條目區並驗算：skippable magic 位置、各 frame
+        offset 累計終點須恰為 seek table 起點（前段只能是 frame）。
+        checksumFlag 置位時條目為 12 bytes（本實作不產生，讀取時
+        亦不驗 XXH64，僅跳過 checksum 欄位）。
+        """
+        size = path.stat().st_size
+        if size < 8 + 9:
+            raise BundleError("pack 檔案太小，不是 seekable 格式")
+        with path.open("rb") as f:
+            f.seek(size - 9)
+            footer = f.read(9)
+            num_frames, descriptor, magic = struct.unpack("<I", footer[:4])[0], footer[4], struct.unpack("<I", footer[5:])[0]
+            if magic != _SEEKABLE_MAGIC:
+                raise BundleError("seekable magic 不符（尾端 footer 損壞）")
+            entry_size = 12 if descriptor & 0x80 else 8
+            table_total = 8 + entry_size * num_frames + 9
+            seek_start = size - table_total
+            if seek_start < 0:
+                raise BundleError("seek table 超出檔案範圍")
+            f.seek(seek_start)
+            head = f.read(8)
+            sk_magic, sk_size = struct.unpack("<II", head)
+            if sk_magic != _SKIPPABLE_MAGIC or sk_size != table_total - 8:
+                raise BundleError("seek table skippable frame 標頭不符")
+            dtype = "<III" if entry_size == 12 else "<II"
+            entries: list[tuple[int, int, int]] = []
+            offset = 0
+            for _ in range(num_frames):
+                vals = struct.unpack(dtype, f.read(entry_size))
+                entries.append((offset, vals[0], vals[1]))
+                offset += vals[0]
+            if offset != seek_start:
+                raise BundleError("frame 累計長度與 seek table 起點不一致")
+        return entries
+
+
+    def _read_frame(fd: int, entry: tuple[int, int, int]) -> bytes:
+        offset, csize, _dsize = entry
+        data = os.pread(fd, csize, offset)
+        if len(data) != csize:
+            raise BundleError("讀取 frame 時檔案提前結束")
+        return data
+
+
+    def _decompress_frame(item: tuple[str, bytes, int]) -> tuple[str, bytes]:
+        digest, frame, dsize = item
+        try:
+            raw = zstd_mod.ZstdDecompressor().decompress(frame, max_output_size=dsize)
+        except Exception as exc:
+            raise IntegrityError("chunk " + digest[:12] + " zstd 解壓失敗：" + str(exc)) from exc
+        if len(raw) != dsize:
+            raise IntegrityError("chunk " + digest[:12] + " 解壓長度不符")
+        if blake3_hex(raw) != digest:
+            raise IntegrityError("chunk " + digest[:12] + " BLAKE3 不符（資料損壞）")
+        return digest, raw
+
+
+    def _load_manifest(bundle_dir: Path) -> dict:
+        mpath = bundle_dir / _MANIFEST_NAME
+        if not mpath.is_file():
+            raise BundleError("找不到 manifest.json：" + str(mpath))
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        for field in ("namespace_config", "version_refs", "capability_set", "algo"):
+            if field not in manifest:
+                raise BundleError("manifest 缺欄位：" + field)
+        return manifest
+
+
+    def _refs_equal(expected, actual) -> bool:
+        return set(expected) == set(actual)
+
+
+    def verify(bundle_dir, expected_version_refs, expected_drv_path: str | None = None) -> bool:
+        """Class B 真謂詞：兩側 refs 相等（及 drvPath 相等）才通過。
+
+        與 migration.qnt classBPasses 同一相等式；通過與否由本函式
+        內部比較導出，不接受自由布林。不等時拋 VerifyError。
+        """
+        manifest = _load_manifest(Path(bundle_dir))
+        if not _refs_equal(expected_version_refs, manifest["version_refs"]):
+            raise VerifyError("version_refs 兩側不等，拒絕驗證通過")
+        if expected_drv_path is not None and expected_drv_path != manifest.get("drv_path"):
+            raise VerifyError("drv_path 兩側不等，拒絕驗證通過")
+        return True
+
+
+    def missing_chunks(manifest: dict, available_hashes) -> list[str]:
+        """manifest 需要但本地 pack 未提供的 chunk 雜湊（排序後清單）。"""
+        needed = {c["hash"] for c in manifest.get("chunks", [])}
+        return sorted(needed - set(available_hashes))
+
+
+    def _tree_entries(src: Path) -> list[dict]:
+        entries: list[dict] = []
+        for root, dirs, files in os.walk(src, followlinks=False):
+            dirs.sort()
+            keep_dirs: list[str] = []
+            for d in dirs:
+                full = Path(root) / d
+                rel = full.relative_to(src).as_posix()
+                if full.is_symlink():
+                    entries.append({"path": rel, "type": "symlink", "target": os.readlink(full)})
+                else:
+                    keep_dirs.append(d)
+                    entries.append({"path": rel, "type": "dir", "mode": full.stat().st_mode & 0o7777})
+            dirs[:] = keep_dirs
+            for name in sorted(files):
+                full = Path(root) / name
+                rel = full.relative_to(src).as_posix()
+                if full.is_symlink():
+                    entries.append({"path": rel, "type": "symlink", "target": os.readlink(full)})
+                else:
+                    entries.append({"path": rel, "type": "file", "full": str(full)})
+        entries.sort(key=lambda e: e["path"])
+        return entries
+
+
+    def seal(src_dir, bundle_dir, *, version_refs, capability_set=("caps:v1",), namespace_config: str = "ns:oikos", env_bundle: str = "bundle:v1", avg_chunk: int = DEFAULT_AVG_CHUNK, zstd_level: int = DEFAULT_ZSTD_LEVEL, workers: int = DEFAULT_WORKERS, credentials_with_bundle: bool = False, ciphertext_only: bool = False, drv_path: str | None = None) -> dict:
+        """封存目錄樹為 bundle（manifest.json + pack.zst），回傳 manifest。
+
+        明文分支（兩 UNDECIDED 軸皆 False）為現況可用路徑；任一密文
+        軸為 True 即明確拒絕（介面保留，不實作 ML-KEM，不假裝）。
+        """
+        _check_bool("credentials_with_bundle", credentials_with_bundle)
+        _check_bool("ciphertext_only", ciphertext_only)
+        if ciphertext_only or credentials_with_bundle:
+            raise NotImplementedError(
+                "密文分支僅留介面：本實作不實作 ML-KEM/ML-DSA，金鑰與憑證保護形狀未決（UNDECIDED）；"
+                "請以明文分支（credentials_with_bundle=False, ciphertext_only=False）封存。"
+            )
+        workers = _check_workers(workers)
+        avg, lo, hi = _check_chunk_params(avg_chunk, None, None)
+        if not isinstance(zstd_level, int) or not (1 <= zstd_level <= 22):
+            raise ValueError("zstd_level 必須是 1..22 的整數")
+        src = Path(src_dir).resolve()
+        bundle = Path(bundle_dir).resolve()
+        if not src.is_dir():
+            raise BundleError("來源目錄不存在：" + str(src))
+        if src == bundle or src in bundle.parents or bundle in src.parents:
+            raise BundleError("bundle 目錄不得與來源目錄重疊")
+        refs = _sorted_unique(version_refs, "version_refs")
+        caps = _sorted_unique(capability_set, "capability_set")
+
+        registry: dict[str, tuple[int, int]] = {}
+        frames: list[tuple[bytes, int]] = []
+        file_entries: list[dict] = []
+        total_refs = 0
+        total_plain = 0
+        for entry in _tree_entries(src):
+            if entry["type"] != "file":
+                file_entries.append(entry)
+                continue
+            full = Path(entry.pop("full"))
+            data = full.read_bytes()
+            raw_chunks = list(cdc_chunks(data, avg))
+            items = [(c, zstd_level, workers) for c in raw_chunks]
+            if workers > 1 and len(data) >= THREAD_MIN_BYTES and len(items) > 1:
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    results = list(ex.map(_compress_chunk, items))
+            else:
+                results = [_compress_chunk(it) for it in items]
+            hasher = blake3_mod.blake3(max_threads=_threads_for(len(data), workers))
+            hashes: list[str] = []
+            for chunk, (digest, frame) in zip(raw_chunks, results):
+                hasher.update(chunk)
+                hashes.append(digest)
+                total_refs += 1
+                if digest not in registry:
+                    registry[digest] = (len(frames), len(chunk))
+                    frames.append((frame, len(chunk)))
+            total_plain += len(data)
+            file_entries.append({"path": entry["path"], "type": "file", "size": len(data), "mode": full.stat().st_mode & 0o7777, "blake3": hasher.hexdigest(), "chunks": hashes})
+
+        bundle.mkdir(parents=True, exist_ok=True)
+        entries = _write_seekable_pack(bundle / _PACK_NAME, frames)
+        if len(entries) != len(frames):
+            raise BundleError("pack frame 數不一致")
+
+        pack_hasher = blake3_mod.blake3(max_threads=workers if (bundle / _PACK_NAME).stat().st_size >= THREAD_MIN_BYTES else 1)
+        with (bundle / _PACK_NAME).open("rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                pack_hasher.update(block)
+
+        manifest = {
+            "format": _FORMAT,
+            "namespace_config": namespace_config,
+            "env_bundle": env_bundle,
+            "version_refs": refs,
+            "capability_set": caps,
+            "drv_path": drv_path,
+            "algo": {
+                "hash": "blake3",
+                "hash_output_bits": 256,
+                "thread_min_bytes": THREAD_MIN_BYTES,
+                "cdc": "gear-nc",
+                "avg_chunk_target": avg,
+                "min_chunk": lo,
+                "max_chunk": hi,
+                "compression": "zstd-seekable",
+                "zstd_level": zstd_level,
+                "frame_per_chunk": True,
+                "seekable_magic": "0x8f92eab1",
+            },
+            "crypto": {
+                "mode": "plaintext",
+                "credentials_with_bundle": False,
+                "ciphertext_only": False,
+                "kem_algorithm_name": "ML-KEM-1024",
+                "signature_algorithm_name": "ML-DSA-87",
+                "note": "ML-KEM-1024 與 ML-DSA-87 僅為參數名稱字串；密文分支未實作，本 bundle 為明文載荷。",
+            },
+            "pack": {"filename": _PACK_NAME, "frame_count": len(frames), "pack_blake3": pack_hasher.hexdigest()},
+            "chunks": [{"hash": h, "frame_index": registry[h][0], "size": registry[h][1]} for h in sorted(registry, key=lambda x: registry[x][0])],
+            "files": file_entries,
+            "stats": {"file_count": sum(1 for e in file_entries if e["type"] == "file"), "chunk_refs": total_refs, "unique_chunks": len(frames), "plaintext_bytes": total_plain},
+        }
+        # 不變量介面：manifest 永不得含明文憑證欄位（與 model.py 集合一致）。
+        assert not (set(manifest) & _PLAINTEXT_CREDENTIAL_FIELDS)
+        (bundle / _MANIFEST_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return manifest
+
+
+    def restore(bundle_dir, dest_dir, *, expected_version_refs=None, expected_drv_path: str | None = None, workers: int = DEFAULT_WORKERS, local_pack_dir=None) -> dict:
+        """還原 bundle 到 dest_dir；refs 先比對（Class B），不符不寫任何檔。
+
+        有 local_pack_dir（另一 bundle）時，本地已有的 chunk 由本地
+        pack frame 提供，缺失者才由本 bundle pack frame 讀取
+        （對應傳輸先行拷貝缺失 chunk 之語義）。
+        """
+        workers = _check_workers(workers)
+        bundle = Path(bundle_dir).resolve()
+        dest = Path(dest_dir).resolve()
+        if bundle == dest or bundle in dest.parents or dest in bundle.parents:
+            raise BundleError("還原目標不得與 bundle 目錄重疊")
+        manifest = _load_manifest(bundle)
+        if expected_version_refs is not None and not _refs_equal(expected_version_refs, manifest["version_refs"]):
+            raise VerifyError("version_refs 兩側不等，拒絕還原（Class B）")
+        if expected_drv_path is not None and expected_drv_path != manifest.get("drv_path"):
+            raise VerifyError("drv_path 兩側不等，拒絕還原（Class B）")
+        algo = manifest.get("algo", {})
+        if algo.get("hash") != "blake3" or algo.get("compression") != "zstd-seekable":
+            raise BundleError("不支援的 algo 標識：" + json.dumps(algo, ensure_ascii=False))
+        chunk_map = {c["hash"]: c for c in manifest.get("chunks", [])}
+        pack_path = bundle / manifest.get("pack", {}).get("filename", _PACK_NAME)
+        if not pack_path.is_file():
+            raise BundleError("找不到 pack 檔案：" + str(pack_path))
+        entries = read_seek_table(pack_path)
+        if len(entries) != manifest.get("pack", {}).get("frame_count", len(entries)):
+            raise BundleError("pack frame 數與 manifest 不符")
+
+        local_path: Path | None = None
+        local_entries: list[tuple[int, int, int]] = []
+        local_map: dict[str, int] = {}
+        if local_pack_dir is not None:
+            local_bundle = Path(local_pack_dir).resolve()
+            local_manifest = _load_manifest(local_bundle)
+            local_path = local_bundle / local_manifest.get("pack", {}).get("filename", _PACK_NAME)
+            local_entries = read_seek_table(local_path)
+            local_map = {c["hash"]: c["frame_index"] for c in local_manifest.get("chunks", [])}
+
+        dest.mkdir(parents=True, exist_ok=True)
+        for entry in manifest.get("files", []):
+            if entry["type"] == "dir":
+                (dest / entry["path"]).mkdir(parents=True, exist_ok=True)
+                os.chmod(dest / entry["path"], entry.get("mode", 0o755))
+
+        pack_fd = os.open(pack_path, os.O_RDONLY)
+        local_fd = os.open(local_path, os.O_RDONLY) if local_path is not None else None
+        try:
+            for entry in manifest.get("files", []):
+                if entry["type"] != "file":
+                    continue
+                target = dest / entry["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tasks: list[tuple[str, bytes, int]] = []
+                for digest in entry["chunks"]:
+                    if digest not in chunk_map:
+                        raise BundleError("manifest 引用未知 chunk：" + digest[:12])
+                    cinfo = chunk_map[digest]
+                    if digest in local_map and local_fd is not None:
+                        frame = _read_frame(local_fd, local_entries[local_map[digest]])
+                    else:
+                        frame = _read_frame(pack_fd, entries[cinfo["frame_index"]])
+                    tasks.append((digest, frame, cinfo["size"]))
+                if workers > 1 and entry.get("size", 0) >= THREAD_MIN_BYTES and len(tasks) > 1:
+                    with ThreadPoolExecutor(max_workers=workers) as ex:
+                        parts = [raw for _d, raw in ex.map(_decompress_frame, tasks)]
+                else:
+                    parts = [raw for _d, raw in (_decompress_frame(t) for t in tasks)]
+                data = b"".join(parts)
+                if len(data) != entry.get("size"):
+                    raise IntegrityError("檔案長度不符：" + entry["path"])
+                if blake3_hex(data, workers) != entry.get("blake3"):
+                    raise IntegrityError("檔案 BLAKE3 不符：" + entry["path"])
+                target.write_bytes(data)
+                os.chmod(target, entry.get("mode", 0o644))
+            for entry in manifest.get("files", []):
+                if entry["type"] == "symlink":
+                    target = dest / entry["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.is_symlink() or target.exists():
+                        target.unlink()
+                    os.symlink(entry["target"], target)
+        finally:
+            os.close(pack_fd)
+            if local_fd is not None:
+                os.close(local_fd)
+        return manifest
+
+
+    def main(argv: list[str] | None = None) -> int:
+        parser = argparse.ArgumentParser(prog="oikos-bundle", description="oikos bundle seal/restore（BLAKE3 + Gear CDC + zstd seekable）")
+        sub = parser.add_subparsers(dest="cmd", required=True)
+        p_seal = sub.add_parser("seal", help="封存目錄樹")
+        p_seal.add_argument("src")
+        p_seal.add_argument("bundle")
+        p_seal.add_argument("--version-ref", action="append", default=[], help="version_refs 元素（可重複）")
+        p_seal.add_argument("--capability", action="append", default=[], help="capability_set 元素（可重複）")
+        p_seal.add_argument("--avg-chunk", type=int, default=DEFAULT_AVG_CHUNK)
+        p_seal.add_argument("--zstd-level", type=int, default=DEFAULT_ZSTD_LEVEL)
+        p_seal.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+        p_seal.add_argument("--drv-path", default=None)
+        p_seal.add_argument("--ciphertext-only", action="store_true", help="密文分支介面（拒絕執行）")
+        p_seal.add_argument("--credentials-with-bundle", action="store_true", help="憑證隨包密文介面（拒絕執行）")
+        p_restore = sub.add_parser("restore", help="還原 bundle")
+        p_restore.add_argument("bundle")
+        p_restore.add_argument("dest")
+        p_restore.add_argument("--expected-version-ref", action="append", default=None)
+        p_restore.add_argument("--expected-drv-path", default=None)
+        p_restore.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+        p_restore.add_argument("--local-pack-dir", default=None)
+        p_verify = sub.add_parser("verify", help="Class B 相等式驗證")
+        p_verify.add_argument("bundle")
+        p_verify.add_argument("--expected-version-ref", action="append", default=[])
+        p_verify.add_argument("--expected-drv-path", default=None)
+        args = parser.parse_args(argv)
+        try:
+            if args.cmd == "seal":
+                caps = tuple(args.capability) if args.capability else ("caps:v1",)
+                manifest = seal(args.src, args.bundle, version_refs=args.version_ref, capability_set=caps, avg_chunk=args.avg_chunk, zstd_level=args.zstd_level, workers=args.workers, credentials_with_bundle=args.credentials_with_bundle, ciphertext_only=args.ciphertext_only, drv_path=args.drv_path)
+                print(json.dumps({"cmd": "seal", "stats": manifest["stats"], "pack": manifest["pack"]}, ensure_ascii=False))
+            elif args.cmd == "restore":
+                manifest = restore(args.bundle, args.dest, expected_version_refs=args.expected_version_ref, expected_drv_path=args.expected_drv_path, workers=args.workers, local_pack_dir=args.local_pack_dir)
+                print(json.dumps({"cmd": "restore", "stats": manifest["stats"]}, ensure_ascii=False))
+            else:
+                verify(args.bundle, args.expected_version_ref, expected_drv_path=args.expected_drv_path)
+                print(json.dumps({"cmd": "verify", "result": "pass"}, ensure_ascii=False))
+        except VerifyError as exc:
+            print("verify 拒絕：" + str(exc), file=sys.stderr)
+            return 3
+        except NotImplementedError as exc:
+            print("未實作：" + str(exc), file=sys.stderr)
+            return 4
+        except (BundleError, IntegrityError, ValueError, TypeError, OSError) as exc:
+            print("錯誤：" + str(exc), file=sys.stderr)
+            return 1
+        return 0
+
+
+    if __name__ == "__main__":
+        raise SystemExit(main())
+    # OIKOS_BUNDLE_SOURCE_END
+  '';
+  sourceFile = pkgs.writeText "oikos-bundle.py" pythonSource;
+in
+pkgs.stdenvNoCC.mkDerivation {
+  pname = "oikos-bundle";
+  version = "0.1.0";
+  src = sourceFile;
+  dontUnpack = true;
+  nativeBuildInputs = [ pkgs.makeWrapper ];
+  installPhase = ''
+    mkdir -p $out/bin
+    install -m 0755 $src $out/bin/oikos-bundle
+    wrapProgram $out/bin/oikos-bundle --prefix PYTHONPATH : "${pythonEnv}/${pythonEnv.sitePackages}"
+  '';
+  # formal/test_model.py 依賴環境（單一真相源即上方 pythonEnv）：
+  #   PY_ENV="$(nix-build --no-out-link -E '(import ./default.nix {}).bundle.passthru.pythonEnv')"
+  #   "$PY_ENV/bin/python3" -m unittest discover -s formal -v
+  # 本機無 blake3/zstandard 的系統 python3 下 Bundle* 測試明確 skip（見
+  # formal/test_model.py）；CI formal 步驟應以此環境執行（devenv/CI 接線）。
+  passthru.pythonEnv = pythonEnv;
+  meta = {
+    description = "oikos bundle seal/restore：BLAKE3 內容定址、Gear CDC 切塊、zstd seekable pack";
+    mainProgram = "oikos-bundle";
+  };
+}

@@ -49,6 +49,7 @@ in
       systemPath = eval.system;
     }
   ) evalHosts;
+  bundle = pkgs.callPackage ./pkgs/oikos-bundle.nix { };
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
   newAccount = pkgs.callPackage ./pkgs/oikos-new-account.nix { };
   installSystem = pkgs.callPackage ./pkgs/oikos-install.nix { repoRoot = ./.; };
