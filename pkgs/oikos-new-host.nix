@@ -24,7 +24,7 @@ pkgs.writeShellApplication {
       fsType = "ext4";
       hostName = "$name";
       rootDevice = "$root_device";
-      tasks = [ (import ../../tasks/example.nix) ];
+      sandboxTasks = [ ];
     }
     EOF
     cp hosts/agent-001/configuration.nix "''${target_dir}/configuration.nix"
