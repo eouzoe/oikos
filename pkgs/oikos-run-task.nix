@@ -2,6 +2,7 @@
   lib,
   pkgs,
   task,
+  envDigest,
   workspaceStaging,
 }:
 pkgs.writeShellApplication {
@@ -58,10 +59,11 @@ pkgs.writeShellApplication {
     jq -n \
       --arg name ${lib.escapeShellArg task.name} \
       --arg account ${lib.escapeShellArg task.account} \
+      --arg envDigest ${lib.escapeShellArg envDigest} \
       --arg startedAt "$started_at" \
       --arg outputHash "$output_hash" \
       --argjson status "$status" \
-      '{name: $name, account: $account, startedAt: $startedAt, outputHash: $outputHash, status: $status}' \
+      '{name: $name, account: $account, envDigest: $envDigest, startedAt: $startedAt, outputHash: $outputHash, status: $status}' \
       > "''${state_dir}/record.json"
     rm -rf "$workspace_dir"
     exit "$status"

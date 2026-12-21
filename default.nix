@@ -47,6 +47,8 @@ in
     }
   ) evalHosts;
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
+  newAccount = pkgs.callPackage ./pkgs/oikos-new-account.nix { };
+  installSystem = pkgs.callPackage ./pkgs/oikos-install.nix { repoRoot = ./.; };
   pushCaches = builtins.mapAttrs (
     _: eval:
     pkgs.callPackage ./pkgs/oikos-push-cache.nix {

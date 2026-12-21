@@ -15,6 +15,9 @@ in
     task:
     pkgs.callPackage ../pkgs/oikos-run-task.nix {
       inherit task;
+      envDigest = builtins.unsafeDiscardStringContext (
+        (oikosLib.evalGuest task).system.drvPath
+      );
       workspaceStaging = pkgs.runCommand "${task.name}-workspace" { } ''
         cp -r ${task.workspace} $out
       '';

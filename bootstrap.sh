@@ -30,4 +30,9 @@ if ! command -v nix >/dev/null 2>&1; then
   esac
 fi
 nix --version
+mkdir -p "$HOME/.config/nix"
+conf="$HOME/.config/nix/nix.conf"
+for setting in "max-substitution-jobs = 128" "http-connections = 128"; do
+  grep -qxF "$setting" "$conf" 2>/dev/null || echo "$setting" >> "$conf"
+done
 echo "next: nix-build -A homes.<host> --argstr homeDirectory \"\$HOME\" -o result && ./result/activate"

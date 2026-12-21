@@ -21,6 +21,24 @@ let
         ]
     ) (builtins.attrNames (builtins.readDir dir));
   envFiles = collectEnvFiles ./env/claude "";
+  evalGuest =
+    task:
+    import "${sources.nixpkgs}/nixos" {
+      inherit system;
+      configuration = {
+        imports = [
+          "${sources.microvm}/nixos-modules/microvm"
+          ./shared/task-guest.nix
+        ];
+      };
+      specialArgs = {
+        inherit sources envFiles;
+        memMib = task.memMib;
+        taskName = task.name;
+        taskTimeoutSeconds = task.timeoutSeconds;
+        vcpu = task.vcpu;
+      };
+    };
   evalHost =
     name:
     import "${sources.nixpkgs}/nixos" {
@@ -33,5 +51,5 @@ let
     };
 in
 {
-  inherit evalHost envFiles;
+  inherit evalHost evalGuest envFiles;
 }
