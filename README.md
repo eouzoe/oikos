@@ -202,6 +202,21 @@ key, so the cache content is verifiable on every machine before it is
 trusted. Your token never leaves your fork's secrets and your machines;
 nothing about this step involves the upstream project.
 
+Machines with no clone can pull straight from the cache: CI publishes the
+activation path per host as a rolling release asset. Bootstrap in
+zero-clone mode with the pointer URL and your cache coordinates:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/<you>/oikos/master/bootstrap.sh | \
+  OIKOS_POINTER_URL=https://github.com/<you>/oikos/releases/download/bundle-latest/activation-agent-001.txt \
+  OIKOS_CACHE_URL=https://<cache>.cachix.org \
+  OIKOS_CACHE_KEY="<cache>.cachix.org-1:..." \
+  bash
+```
+
+This substitutes the prebuilt activation closure and activates it without
+cloning the repository on the target machine.
+
 ## Binary cache token
 
 The cache lives on Cachix (`oikos`). Push access needs one token, declared

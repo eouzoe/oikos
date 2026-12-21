@@ -40,6 +40,20 @@ for setting in "max-substitution-jobs = 128" "http-connections = 128" "download-
   grep -qxF "$setting" "$conf" 2>/dev/null || echo "$setting" >> "$conf"
 done
 
+if [ -n "${OIKOS_POINTER_URL:-}" ] && [ ! -d hosts ]; then
+  cache_url="${OIKOS_CACHE_URL:?set OIKOS_CACHE_URL to your binary cache}"
+  cache_key="${OIKOS_CACHE_KEY:?set OIKOS_CACHE_KEY to your cache public key}"
+  activation_path="$(curl -fsSL "$OIKOS_POINTER_URL" | tr -d '\r\n')"
+  echo "zero-clone mode: substituting $activation_path from $cache_url"
+  nix-store \
+    --option substituters "$cache_url https://cache.nixos.org/" \
+    --option trusted-public-keys "$cache_key cache.nixos.org-1-6N4dJd6kEh8Neo6rDhhpDBcBoGVsnzbwnyQw6ohBZXA=" \
+    -r "$activation_path"
+  "$activation_path/activate"
+  echo "done in $((SECONDS - t0))s: agent environment active (zero-clone)"
+  exit 0
+fi
+
 # --- scaffold hosts/<name>/facts.nix inline (no extra nix-build evaluation) ---
 name="${1:-${HOSTNAME:-myhost}}"
 name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')"
