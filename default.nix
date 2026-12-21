@@ -19,6 +19,9 @@ in
     systemPath = hosts.agent-001.system;
   };
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
+  pushCache = pkgs.callPackage ./pkgs/oikos-push-cache.nix {
+    systemPath = hosts.agent-001.system;
+  };
   vms = builtins.mapAttrs (_: eval: eval.vm) hosts;
   shell = pkgs.mkShell {
     packages = with pkgs; [ npins ];
