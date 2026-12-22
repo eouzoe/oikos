@@ -1,12 +1,12 @@
 {
   sources ? import ./npins,
   system ? builtins.currentSystem,
-  # Default to the evaluating user's $HOME so a bare
-  # `nix-build -A homes.<host>` works on any OS (macOS, containers, /root)
-  # without --argstr. Pass explicitly to override.
-  homeDirectory ? builtins.getEnv "HOME",
+  homeDirectory ? "",
+  homeDirectoryOverride ? "",
 }:
 let
+  effectiveHomeDirectory =
+    if homeDirectoryOverride != "" then homeDirectoryOverride else homeDirectory;
   oikosLib = import ./lib.nix { inherit sources system; };
   pkgs = import sources.nixpkgs { inherit system; };
   hmLib = import "${sources.home-manager}/lib" { lib = pkgs.lib; };
@@ -34,7 +34,7 @@ let
       extraSpecialArgs = {
         envFiles = oikosLib.envFiles;
         inherit facts;
-        homeDirectoryOverride = homeDirectory;
+        homeDirectoryOverride = effectiveHomeDirectory;
       };
     }).activationPackage
   ) hostFacts;
@@ -54,9 +54,10 @@ in
   newAccount = pkgs.callPackage ./pkgs/oikos-new-account.nix { };
   installSystem = pkgs.callPackage ./pkgs/oikos-install.nix { repoRoot = ./.; };
   pushCaches = builtins.mapAttrs (
-    _: eval:
+    name: eval:
     pkgs.callPackage ./pkgs/oikos-push-cache.nix {
       repoRoot = ./.;
+      host = name;
       systemPath = eval.system;
     }
   ) evalHosts;

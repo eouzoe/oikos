@@ -18,19 +18,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
       - run: |
-          case "$(uname)" in
-            Darwin) SMOKE_HOME="/Users/$USER/oikos-smoke" ;;
-            *) SMOKE_HOME="/home/$USER/oikos-smoke" ;;
-          esac
-          mkdir -p "$SMOKE_HOME"
-          HOME="$SMOKE_HOME" ./bootstrap.sh smokehost
-          test -f "$SMOKE_HOME/.claude/CLAUDE.md"
-          test -f "$SMOKE_HOME/.claude/skills/example/SKILL.md"
-          test -f "$SMOKE_HOME/.claude/settings.json"
+          ./bootstrap.sh smokehost
+          test -f "$HOME/.claude/CLAUDE.md"
+          test -f "$HOME/.claude/skills/example/SKILL.md"
+          test -f "$HOME/.claude/settings.json"
           echo "migration smoke OK on $(uname)"
   check:
     runs-on: ubuntu-latest
@@ -40,15 +35,22 @@ jobs:
     env:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: formal 模型測試
         run: python3 -m unittest discover -s formal -v
-      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
+      - name: eval budget
+        run: |
+          start=$SECONDS
+          nix-instantiate --eval --expr '(import ./default.nix {}).systems.agent-001.drvPath' >/dev/null
+          elapsed=$((SECONDS-start))
+          echo "eval elapsed ${elapsed}s"
+          test "$elapsed" -lt 15
       - run: nix-build -A systems.agent-001 --no-out-link
       - run: nix-build -A rollouts.agent-001 --no-out-link
       - run: nix-build -A vms.agent-001 --no-out-link
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
         if: env.CACHIX_AUTH_TOKEN != ''
         with:
           name: ${{ vars.CACHIX_CACHE || 'oikos' }}
@@ -62,6 +64,7 @@ jobs:
           nix-build -A systems.agent-001 --no-out-link | cachix push "$CACHIX_CACHE"
           nix-build -A rollouts.agent-001 --no-out-link | cachix push "$CACHIX_CACHE"
   publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -70,8 +73,8 @@ jobs:
     env:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
       - run: |
           if [ -z "$CACHIX_AUTH_TOKEN" ]; then
@@ -83,7 +86,21 @@ jobs:
           activation="$(nix-build -A homes.agent-001 --no-out-link)"
           printf '%s\n' "$activation" | cachix push "$cache_name"
           printf '%s\n' "$activation" > activation-agent-001.txt
+          upload_files="activation-agent-001.txt"
+          if [ -n "${MINISIGN_SECRET_KEY:-}" ]; then
+            key_file="$RUNNER_TEMP/minisign.sk"
+            printf '%s' "$MINISIGN_SECRET_KEY" > "$key_file"
+            chmod 600 "$key_file"
+            nix run nixpkgs#minisign -- -Sm activation-agent-001.txt -s "$key_file" -x activation-agent-001.txt.minisig
+            rm -f "$key_file"
+            upload_files="activation-agent-001.txt activation-agent-001.txt.minisig"
+            echo "activation pointer signed with minisign (detached signature uploaded alongside)"
+          else
+            echo "MINISIGN_SECRET_KEY absent: publishing unsigned activation pointer (bootstrap will warn that the pointer is unverified)"
+          fi
           gh release view bundle-latest >/dev/null 2>&1 || gh release create bundle-latest --title "bundle-latest" --notes "Rolling activation pointers per host"
-          gh release upload bundle-latest activation-agent-001.txt --clobber
+          gh release upload bundle-latest $upload_files --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}

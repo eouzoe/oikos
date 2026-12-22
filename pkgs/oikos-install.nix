@@ -6,6 +6,7 @@ pkgs.writeShellApplication {
   name = "oikos-install";
   runtimeInputs = with pkgs; [
     coreutils
+    nixos-anywhere
     nix
   ];
   text = ''
@@ -19,7 +20,7 @@ pkgs.writeShellApplication {
     fi
     cd "${repoRoot}"
     toplevel="$(nix-build --no-out-link -A "systems.''${host_name}")"
-    nix run github:nix-community/nixos-anywhere -- \
+    nixos-anywhere \
       --store-paths "$OIKOS_DISKO_SCRIPT" "$toplevel" \
       --target-host "$target"
   '';
