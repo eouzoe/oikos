@@ -7,6 +7,10 @@ result-*
 .work-system-rust/
 docs-local/
 hosts/*/id_ed25519
+.wsrust/
+__pycache__/
+secret
+secret.lock
 notify.vsock*
 *.sock
 *.sock.old

@@ -1,13 +1,6 @@
 { pkgs }:
 let
-  # 依賴名稱已由 pinned nixpkgs（npins 釘版 nixos-26.11）實測存在：
-  # python3Packages.blake3 1.0.8、python3Packages.zstandard 0.25.0（屬性名經
-  # nix eval 逐一查證，禁止捏造）；pythonEnv.sitePackages 經實測為
-  # lib/python3.14/site-packages。
   pythonEnv = pkgs.python3.withPackages (ps: with ps; [ blake3 zstandard ]);
-  # Python 實作源碼內嵌於本檔（與既有 pkgs/oikos-rollout.nix 以 writeShellApplication
-  # 內嵌 shell 相同模式）；formal/test_model.py 的整合測試由本檔
-  # OIKOS_BUNDLE_SOURCE 標記間抽取此源碼執行，故標記行不可更名。
   pythonSource = ''
     #!/usr/bin/env python3
     # OIKOS_BUNDLE_SOURCE_START
@@ -77,27 +70,9 @@ let
         "verify",
     ]
 
-    # 參數定案（基準見回報表；掃檔：chunk 目標 16KiB/64KiB/256KiB、
-    # zstd 級別 1/3/7、執行緒 1/2/4，三種規模各跑 OFAT，外加 12MiB
-    # 文本語料專測級別）：
-    # avg 64KiB：耗時與 pack 大小對三檔不敏感（50MiB 規模 seal 三檔
-    # 17.6-17.9s、pack 差 <0.1%），故依 chunk 數開銷與存取粒度定案：
-    # 16KiB 使 chunk_refs 暴增約 4 倍（50MiB 規模 1793 對 453）而無
-    # 時間或體積收益；256KiB 雖 chunk 少，但 frame 粒度過粗。這以
-    # 64KiB 為 seek 定位與 frame 獨立解壓的存取粒度，符合官方
-    # frame 約等於存取粒度指引。
     DEFAULT_AVG_CHUNK = 64 * 1024
-    # level 3：12MiB 文本語料 pack=2,522,959（level1 為 2,776,083，
-    # 省 9.1%；level7 為 2,517,178，僅再省 0.23% 而 seal 慢約 12%）；
-    # 另三種規模隨機占比較高時三級 pack 差 <0.1%。掃 1/3/7 後定死 3。
     DEFAULT_ZSTD_LEVEL = 3
-    # workers 1：實測 2/4 在三種規模皆無收益（50MiB 規模 seal
-    # 18.9s 對 base 17.8s；medium 還原 0.181s 對 0.068s），因 seal
-    # 耗時由 sequential 的 Python Gear 迴圈主導（約 2.9MB/s），
-    # 並行化壓縮與雜湊無法突破該上限。參數保留供壓縮主導的語料
-    # 使用者調高；<128KiB 依官方 Fig.4 強制單執行緒不受此影響。
     DEFAULT_WORKERS = 1
-    # BLAKE3 官方 Fig.4：小輸入執行緒負優化門檻約 128KiB。
     THREAD_MIN_BYTES = 128 * 1024
     MIN_CHUNK_FLOOR = 4 * 1024
 
@@ -108,7 +83,6 @@ let
     _MANIFEST_NAME = "manifest.json"
     _FORMAT = "oikos-bundle/1"
 
-    # 與 formal/model.py 介面對齊的描述符值域（字面值一致）。
     _PLAINTEXT_CREDENTIAL_FIELDS = frozenset(
         {"plaintext_credential", "password_plaintext", "token_plaintext"}
     )
@@ -474,7 +448,6 @@ let
             "files": file_entries,
             "stats": {"file_count": sum(1 for e in file_entries if e["type"] == "file"), "chunk_refs": total_refs, "unique_chunks": len(frames), "plaintext_bytes": total_plain},
         }
-        # 不變量介面：manifest 永不得含明文憑證欄位（與 model.py 集合一致）。
         assert not (set(manifest) & _PLAINTEXT_CREDENTIAL_FIELDS)
         (bundle / _MANIFEST_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return manifest
@@ -634,11 +607,6 @@ pkgs.stdenvNoCC.mkDerivation {
     install -m 0755 $src $out/bin/oikos-bundle
     wrapProgram $out/bin/oikos-bundle --prefix PYTHONPATH : "${pythonEnv}/${pythonEnv.sitePackages}"
   '';
-  # formal/test_model.py 依賴環境（單一真相源即上方 pythonEnv）：
-  #   PY_ENV="$(nix-build --no-out-link -E '(import ./default.nix {}).bundle.passthru.pythonEnv')"
-  #   "$PY_ENV/bin/python3" -m unittest discover -s formal -v
-  # 本機無 blake3/zstandard 的系統 python3 下 Bundle* 測試明確 skip（見
-  # formal/test_model.py）；CI formal 步驟應以此環境執行（devenv/CI 接線）。
   passthru.pythonEnv = pythonEnv;
   meta = {
     description = "oikos bundle seal/restore：BLAKE3 內容定址、Gear CDC 切塊、zstd seekable pack";

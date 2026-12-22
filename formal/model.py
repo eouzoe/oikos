@@ -1,34 +1,3 @@
-"""遷移協議狀態機的可執行模型（對應 docs-local/formal/migration.qnt）。
-
-版控路徑註明：本檔於 2026-12-22 自 docs-local/formal/model.py 移入 formal/
-（docs-local 為 .gitignore 忽略目錄，不進版控）；docs-local 副本已刪除，
-此處為唯一版控副本，規格正本仍在 docs-local/formal/migration.qnt。
-
-狀態流：Idle -> Collected -> Sealed -> Transported -> Restored
-         -> Verified -> Resumed；Class B 驗證失敗直接進入 Failed。
-
-未決軸不由本模組裁決，必須由呼叫端在 collect/seal 時顯式傳入：
-- UNDECIDED-1（credentials_with_bundle）：True=憑證以密文引用隨包，
-  False=憑證不隨包、還原後 pending，由人重認證。
-- UNDECIDED-2（ciphertext_only）：True=載荷全程密文，
-  False=原地明文複製。
-（兩軸互斥關係已證實、優先序未決，見規格 UNDECIDED 清單與 CLAIMS ADJ-CRED-08a/08b、
-ADJ-CIPHER-04a/04b。）
-
-真謂詞（與 migration.qnt 同步）：
-- verify 由相等計算：呼叫端傳入兩側 version_refs 與 drvPath，模型內部計算相等後
-  寫入 verified；沒有自由布林可給定（舊 verify(True/False) 簽名已移除）。
-- 描述符內容層驗證：descriptor_values 是欄位名到欄位值的 dict，seal 時由
-  descriptor_values_for 組裝並以 validate_descriptor 逐欄位檢查（欄位名白名單、
-  明文憑證欄位名排除、明文憑證值域排除、逐欄位值域檢查）。
-- MintCapability 相位守衛：只許在 Collected（collect 後、seal 前）。
-- RotateEpoch 撤銷清單：被輪替的 capId 寫入 revoked_cap_ids，永不重用。
-
-加密誠實標示：ML-KEM-1024 / ML-DSA-87 僅為 CryptoConfig 的參數名，
-本模組不實作 KEM、簽章或任何後量子演算法，也不宣稱後量子安全。
-密文分支只走明確標示的對稱佔位介面（PlaceholderSymmetricCipher），
-僅供狀態機證據使用，不得用於生產。
-"""
 
 from __future__ import annotations
 
@@ -66,18 +35,14 @@ BASE_DESCRIPTOR_FIELDS: frozenset[str] = frozenset(
     {"namespace_config", "env_bundle", "version_refs", "capability_set"}
 )
 
-# 描述符永遠不得含任一明文憑證欄位（不分 UNDECIDED 軸取值）。
 PLAINTEXT_CREDENTIAL_FIELDS: frozenset[str] = frozenset(
     {"plaintext_credential", "password_plaintext", "token_plaintext"}
 )
 
-# 明文憑證值域（實驗定義的可檢查謂詞，與 migration.qnt PlaintextCredentialValues 一致）：
-# 欄位值命中此集合即視為明文憑證形狀，即使欄位名合法也不可通過。
 PLAINTEXT_CREDENTIAL_VALUES: frozenset[str] = frozenset(
     {"plaintext-credential-value", "token-plaintext-value", "password-plaintext-value"}
 )
 
-# 描述符值域白名單：只有下列欄位名可出現，且每個欄位的值必須落在該欄位的允許值集合內。
 ALLOWED_DESCRIPTOR_FIELDS: frozenset[str] = BASE_DESCRIPTOR_FIELDS | frozenset(
     {
         "credential_ciphertext_ref",
@@ -100,24 +65,20 @@ DESCRIPTOR_VALUE_DOMAINS: dict[str, frozenset[str]] = {
 
 PLACEHOLDER_SYMMETRIC_ALGORITHM = "placeholder-xor-hmac-sha256"
 
-# 與 migration.qnt 一致的模型上限。
 MAX_CAPABILITIES = 3
 MAX_EPOCH = 2
 
-# qnt 不變量 6 列 Transported 之後；可執行模型把 Sealed 一併納入：
-# descriptor_fields 是可外部竄改的集合，必須在 Sealed 階段的入口檢查就擋下，
-# 否則 transport() 會先改相位才在出口斷言失敗，留下半套突變。
 _PHASES_AFTER_SEAL = frozenset(
     {"Sealed", "Transported", "Restored", "Verified", "Resumed", "Failed"}
 )
 
 
 class InvalidTransitionError(RuntimeError):
-    """狀態轉移守衛拒絕該動作（例如 verify 未過就 resume）。"""
+    pass
 
 
 class InvariantViolation(AssertionError):
-    """不變量被違反時拋出（AssertionError 的子類別）。"""
+    pass
 
 
 @dataclass(frozen=True)
@@ -128,13 +89,6 @@ class Capability:
 
 @dataclass(frozen=True)
 class CryptoConfig:
-    """加密參數名稱的容器。
-
-    kem_algorithm_name / signature_algorithm_name 預設的
-    ML-KEM-1024 / ML-DSA-87 只有參數名身分：本模組不實作它們，
-    只把它們放在設定裡供未來選型時引用。對稱演算法同樣由參數選，
-    但目前只有佔位實作可被選中，其餘名稱會明確拋出 NotImplementedError。
-    """
 
     kem_algorithm_name: str = "ML-KEM-1024"
     signature_algorithm_name: str = "ML-DSA-87"
@@ -152,7 +106,6 @@ class CryptoConfig:
 
 
 class SymmetricCipher(Protocol):
-    """對稱加密佔位介面：演算法由 CryptoConfig 參數選定。"""
 
     algorithm: str
 
@@ -162,11 +115,6 @@ class SymmetricCipher(Protocol):
 
 
 class PlaceholderSymmetricCipher:
-    """標明為佔位的對稱介面實作（XOR 金鑰流 + HMAC 完整性）。
-
-    只證明加密分支的資料流（明文進、密文存、還原時解密），
-    不是 AES、不是任何後量子方案，更不是生產密碼學。
-    """
 
     algorithm = PLACEHOLDER_SYMMETRIC_ALGORITHM
 
@@ -219,7 +167,6 @@ def make_symmetric_cipher(
     *,
     key: bytes = b"placeholder-only-key-do-not-use-in-production",
 ) -> SymmetricCipher:
-    """依參數選對稱演算法；未實作的名稱明確拒絕，不假裝實作。"""
     cfg = config if config is not None else CryptoConfig()
     if cfg.symmetric_algorithm == PLACEHOLDER_SYMMETRIC_ALGORITHM:
         return PlaceholderSymmetricCipher(key)
@@ -247,11 +194,6 @@ def payload_field(ciphertext_only: bool) -> frozenset[str]:
 
 
 def validate_descriptor_fields(fields: Iterable[str]) -> frozenset[str]:
-    """欄位名層檢查：描述符欄位集合不得含明文憑證欄位。
-
-    內容層檢查（欄位值型別與值域）見 validate_descriptor；本函式保留給
-    只持有欄位集合的呼叫端（例如 descriptor_for）。
-    """
     result = frozenset(fields)
     bad = result & PLAINTEXT_CREDENTIAL_FIELDS
     if bad:
@@ -262,12 +204,6 @@ def validate_descriptor_fields(fields: Iterable[str]) -> frozenset[str]:
 
 
 def validate_descriptor(descriptor: Mapping[str, object]) -> dict[str, str]:
-    """內容層不變量 2 檢查點：逐欄位（名＋值）驗證描述符。
-
-    通過條件（與 migration.qnt descriptorValueOk 一致）：欄位名在白名單內、
-    非明文憑證欄位、值非明文憑證值域、值落在該欄位的允許值域內，且名與值皆為字串。
-    明文憑證形狀（欄位名或值命中明文憑證集合）一律拒絕。
-    """
     if not isinstance(descriptor, Mapping):
         raise TypeError("descriptor 必須是欄位名到欄位值的 Mapping")
     result: dict[str, str] = {}
@@ -307,12 +243,8 @@ def descriptor_for(
 def descriptor_values_for(
     credential_mode: str, ciphertext_only: bool
 ) -> dict[str, str]:
-    """描述符內容（欄位名 -> 欄位值）：與 descriptor_for 的欄位集合逐一對應。
-
-    憑證值是密文引用字面值或 pending 標記值，永遠不是明文憑證值。
-    """
-    credential_field(credential_mode)  # 未知 mode 在此先行拒絕
-    payload_field(ciphertext_only)  # 非 bool 在此先行拒絕
+    credential_field(credential_mode)
+    payload_field(ciphertext_only)
     values: dict[str, str] = {
         "namespace_config": "ns:oikos",
         "env_bundle": "bundle:v1",
@@ -331,7 +263,6 @@ def descriptor_values_for(
 
 
 class MigrationMachine:
-    """migration.qnt 的可執行對應（動作名對齊 Collect/Seal/...）。"""
 
     def __init__(
         self,
@@ -351,14 +282,11 @@ class MigrationMachine:
         self.sealed_descriptor_values: dict[str, str] = {}
         self.current_epoch: int = 0
         self.capabilities: set[Capability] = set()
-        # 撤銷清單：RotateEpoch 寫入被輪替的 capId；mint 永不重用。
         self.revoked_cap_ids: set[str] = set()
         self.credential_mode: str = "none"
         self.credential_resolved: bool = False
-        # UNDECIDED 參數落點：collect/seal 寫入前為 None（尚未選邊）。
         self.undecided_credentials_with_bundle: bool | None = None
         self.undecided_ciphertext_only: bool | None = None
-        # Verify 輸入兩側的落點：verify 內部以相等計算後寫入 verified（真謂詞證據）。
         self.expected_version_refs: frozenset[str] | None = None
         self.actual_version_refs: frozenset[str] | None = None
         self.expected_drv_path: str | None = None
@@ -371,21 +299,17 @@ class MigrationMachine:
         self.restored_payload: bytes | None = None
         self.credential_usable: bytes | None = None
 
-    # -- 不變量（migration.qnt invariant 1-9，逐條 assert） --
 
     def check_invariants(self) -> None:
-        # 不變量 1：verify 未過不得 resume。
         assert self.phase != "Resumed" or (
             self.verified and not self.class_b_failed
         ), "invariant-1 resumeOnlyAfterVerify：Resumed 必須 verified 且非 Class B 失敗"
-        # 不變量 2（欄位名層）：描述符（含封存快照）不得含明文憑證欄位。
         assert not (self.descriptor_fields & PLAINTEXT_CREDENTIAL_FIELDS), (
             "invariant-2 noPlaintextCredentialInDescriptor：descriptor_fields 含明文憑證欄位"
         )
         assert not (
             self.sealed_descriptor_fields & PLAINTEXT_CREDENTIAL_FIELDS
         ), "invariant-2 noPlaintextCredentialInDescriptor：sealed_descriptor_fields 含明文憑證欄位"
-        # 不變量 2（內容層）：每個欄位值須通過 validate_descriptor，且名集合與鍵集合一致。
         validate_descriptor(self.descriptor_values)
         validate_descriptor(self.sealed_descriptor_values)
         assert set(self.descriptor_values) == self.descriptor_fields, (
@@ -394,19 +318,15 @@ class MigrationMachine:
         assert set(self.sealed_descriptor_values) == self.sealed_descriptor_fields, (
             "invariant-2 noPlaintextCredentialInDescriptor：sealed_descriptor_values 鍵集合與 sealed_descriptor_fields 不一致"
         )
-        # 不變量 3：active capability 只剩當前 epoch 的簽發物。
         assert all(
             c.epoch == self.current_epoch for c in self.capabilities
         ), "invariant-3 activeCapabilitiesCurrentEpochOnly：active 集混入舊 epoch capability"
-        # 不變量 4：Class B 失敗即明確失敗。
         assert not self.class_b_failed or (
             self.phase == "Failed" and not self.verified
         ), "invariant-4 classBFailureIsExplicitFailure：class_b_failed 必須鎖存 Failed 且 verified 為假"
-        # 不變量 5：Failed 只能由 Class B 失敗進入。
         assert self.phase != "Failed" or self.class_b_failed, (
             "invariant-5 failedPhaseOnlyFromClassB：Failed 必須伴隨 class_b_failed"
         )
-        # 不變量 6：Seal 後描述符凍結（含內容）。
         if self.phase in _PHASES_AFTER_SEAL:
             assert self.descriptor_fields == self.sealed_descriptor_fields, (
                 "invariant-6 descriptorStableAfterSeal：Seal 後描述符被竄改"
@@ -414,23 +334,19 @@ class MigrationMachine:
             assert self.descriptor_values == self.sealed_descriptor_values, (
                 "invariant-6 descriptorStableAfterSeal：Seal 後描述符內容被竄改"
             )
-        # 不變量 7：resume 前憑證必須可用。
         assert self.phase != "Resumed" or self.credential_resolved, (
             "invariant-7 resumeRequiresUsableCredential：Resumed 必須 credential_resolved"
         )
-        # 不變量 8：verified 只能由相等式導出（兩側 refs 與 drvPath 相等）。
         assert not self.verified or (
             self.expected_version_refs is not None
             and self.expected_version_refs == self.actual_version_refs
             and self.expected_drv_path is not None
             and self.expected_drv_path == self.actual_drv_path
         ), "invariant-8 verifiedOnlyFromEquality：verified 為真時兩側 refs/drvPath 必須相等"
-        # 不變量 9：撤銷清單中的 capId 永不回到 active 集。
         assert all(
             c.id not in self.revoked_cap_ids for c in self.capabilities
         ), "invariant-9 revokedCapIdsNeverActive：撤銷清單中的 capId 回到 active 集"
 
-    # -- 守衛輔助 --
 
     def _require_phase(self, action: str, *phases: str) -> None:
         if self.phase not in phases:
@@ -469,7 +385,6 @@ class MigrationMachine:
             raise TypeError(f"{name} 必須是字串路徑")
         return value
 
-    # -- 動作（對齊 qnt 的 Collect / Seal / Transport / Restore / Verify / Resume） --
 
     def collect(
         self,
@@ -478,7 +393,6 @@ class MigrationMachine:
         payload: bytes = b"payload",
         credentials: bytes | None = b"placeholder-credential",
     ) -> None:
-        """UNDECIDED-1 落點：True=隨包密文引用，False=pending 重認證。"""
         self.check_invariants()
         self._require_phase("collect", "Idle")
         self._require_bool("credentials_with_bundle", credentials_with_bundle)
@@ -496,8 +410,6 @@ class MigrationMachine:
         )
         self.credential_resolved = False
         self._source_payload = payload_bytes
-        # 隨包時只留下密文（佔位介面），明文憑證不留在機器上；
-        # pending 時憑證根本不保存，等還原後由人重認證。
         self._credential_ciphertext = (
             self._cipher.encrypt(cred_bytes) if cred_bytes is not None else None
         )
@@ -505,11 +417,6 @@ class MigrationMachine:
         self.check_invariants()
 
     def seal(self, ciphertext_only: bool) -> frozenset[str]:
-        """UNDECIDED-2 落點：True=全程密文載荷，False=原地明文複製。
-
-        描述符內容由 descriptor_values_for 組裝，seal 前後皆過 validate_descriptor；
-        欄位集合與內容鍵集合同步寫入，Seal 後凍結（不變量 6 含內容）。
-        """
         self.check_invariants()
         self._require_phase("seal", "Collected")
         self._require_bool("ciphertext_only", ciphertext_only)
@@ -524,7 +431,6 @@ class MigrationMachine:
         if ciphertext_only:
             self._payload_stored = self._cipher.encrypt(self._source_payload)
             self._payload_is_ciphertext = True
-            # 全程密文分支：封存後不保留明文來源，只保留密文。
             self._source_payload = None
         else:
             self._payload_stored = self._source_payload
@@ -573,11 +479,6 @@ class MigrationMachine:
         expected_drv_path: str,
         actual_drv_path: str,
     ) -> str:
-        """Class B 真謂詞：兩側 version_refs 相等且兩側 drvPath 相等才通過。
-
-        通過與否由本方法內部比較導出並寫入 verified；沒有布林參數可自由給定。
-        比較失敗不是繼續，而是明確進入 Failed 並鎖存 class_b_failed。
-        """
         self.check_invariants()
         self._require_phase("verify", "Restored")
         expected_refs = self._as_ref_set("expected_version_refs", expected_version_refs)
@@ -597,7 +498,6 @@ class MigrationMachine:
         return self.phase
 
     def reauthenticate(self, credentials: bytes | None = None) -> None:
-        """pending 模式的人工重認證出口（qnt Reauthenticate）。"""
         self.check_invariants()
         self._require_phase("reauthenticate", "Restored", "Verified")
         if self.credential_mode != "pending_reauth" or self.credential_resolved:
@@ -610,7 +510,6 @@ class MigrationMachine:
         self.check_invariants()
 
     def resume(self) -> None:
-        """守衛：verify 已過、非 Class B 失敗、憑證已可用，三者缺一不可。"""
         self.check_invariants()
         if self.phase != "Verified":
             raise InvalidTransitionError(
@@ -627,10 +526,8 @@ class MigrationMachine:
         self.phase = "Resumed"
         self.check_invariants()
 
-    # -- Capability / epoch（qnt MintCapability / RotateEpoch） --
 
     def mint_capability(self, cap_id: str) -> Capability:
-        """相位守衛：只許在 Collected（collect 後、seal 前）；撤銷清單中的 capId 永不重用。"""
         self.check_invariants()
         if self.phase != "Collected":
             raise InvalidTransitionError(
@@ -653,7 +550,6 @@ class MigrationMachine:
         return cap
 
     def rotate_epoch(self) -> int:
-        """epoch 輪替：遞增、全數撤銷舊 epoch 的 capability，並把舊 capId 寫入撤銷清單。"""
         self.check_invariants()
         if self.phase == "Failed":
             raise InvalidTransitionError("Failed 相位不得輪替 epoch")
@@ -666,12 +562,10 @@ class MigrationMachine:
         return self.current_epoch
 
     def validate_capability(self, cap: Capability) -> bool:
-        """僅當前 epoch 且仍在 active 集內的 capability 有效。"""
         self.check_invariants()
         return cap in self.capabilities and cap.epoch == self.current_epoch
 
     def require_capability(self, cap: Capability) -> Capability:
-        """舊 epoch（或未簽發）capability 在使用點明確被擋下。"""
         self.check_invariants()
         if cap not in self.capabilities or cap.epoch != self.current_epoch:
             raise InvariantViolation(
