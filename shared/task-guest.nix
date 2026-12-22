@@ -51,7 +51,7 @@ in
     {
       image = "input.img";
       mountPoint = "/workspace";
-      readOnly = true;
+      readOnly = false;
       autoCreate = false;
       size = 256;
       fsType = "ext4";
@@ -90,14 +90,21 @@ in
     serviceConfig.Type = "oneshot";
     script = ''
       set -eu
-      spec=/workspace/runtime-spec.json
+      # OIKOS_GUEST_SCRIPT_START
+      spec=''${OIKOS_SPEC_PATH:-/workspace/runtime-spec.json}
+      workspace_root=''${OIKOS_WORKSPACE_ROOT:-/workspace}
+      out_root=''${OIKOS_OUT_ROOT:-/oikos-out}
+      state_file="$workspace_root/.oikos-state.json"
       jq=${pkgs.jq}/bin/jq
+      coreutils=${pkgs.coreutils}/bin
+      runuser_bin=${pkgs.util-linux}/bin/runuser
+      max_output_bytes=${toString maxOutputBytes}
       fail_spec() {
         echo "oikos-task: runtime spec invalid: $1" >&2
-        rm -f /oikos-out/.oikos-status /oikos-out/.oikos-output.log
-        printf '%s\n' "oikos-task: runtime spec invalid: $1" > /oikos-out/.oikos-output.log
-        printf '65' > /oikos-out/.oikos-status
-        ${pkgs.coreutils}/bin/sync
+        "$coreutils/rm" -f "$out_root/.oikos-status" "$out_root/.oikos-output.log"
+        printf '%s\n' "oikos-task: runtime spec invalid: $1" > "$out_root/.oikos-output.log"
+        printf '65' > "$out_root/.oikos-status"
+        "$coreutils/sync"
         printf 'OIKOS_TASK_DONE rc=65\n' > /dev/console || true
         exit 65
       }
@@ -122,17 +129,128 @@ in
       [ "$("$jq" -r '.workspace' "$spec")" = "/workspace" ] || fail_spec "workspace must be /workspace"
       timeout_seconds=$("$jq" -r '.timeout_seconds' "$spec")
       task_command=$("$jq" -r '.command' "$spec")
-      rm -f /oikos-out/.oikos-status /oikos-out/.oikos-output.log
-      tmp_out="$(${pkgs.coreutils}/bin/mktemp)"
-      set +e
-      PATH="/run/current-system/sw:$PATH" ${pkgs.util-linux}/bin/runuser -u task -- ${pkgs.coreutils}/bin/timeout "$timeout_seconds" /bin/sh -c "$task_command" > "$tmp_out" 2>&1
-      rc=$?
-      set -e
-      ${pkgs.coreutils}/bin/head -c ${toString maxOutputBytes} "$tmp_out" > /oikos-out/.oikos-output.log
-      printf '%s' "$rc" > /oikos-out/.oikos-status
-      ${pkgs.coreutils}/bin/sync
-      rm -f "$tmp_out"
-      printf 'OIKOS_TASK_DONE rc=%s\n' "$rc" > /dev/console || true
+      task_id=$("$jq" -r '.task_id' "$spec")
+      run_id=$("$jq" -r '.run_id' "$spec")
+      steps_json=$("$jq" -c '.steps // null' "$spec")
+      pause_after=$("$jq" -r '.pause_after_step // empty' "$spec")
+      steps_total=0
+      if [ "$steps_json" != "null" ]; then
+        "$jq" -e '(.steps | type == "array") and (.steps | (length >= 1)) and (([.steps[] | select((type != "string") or (length == 0))] | length) == 0)' "$spec" > /dev/null 2>&1 || fail_spec "steps must be a non-empty array of non-empty strings"
+        steps_total=$("$jq" '.steps | length' "$spec")
+      fi
+      if [ -n "$pause_after" ]; then
+        "$jq" -e '(.pause_after_step | type == "number") and (.pause_after_step >= 0) and (.pause_after_step == (.pause_after_step | floor))' "$spec" > /dev/null 2>&1 || fail_spec "pause_after_step must be a non-negative integer"
+        [ "$steps_json" != "null" ] || fail_spec "pause_after_step requires steps"
+      fi
+      steps_done='[]'
+      last_completed_step='null'
+      resumed_from_run_id='null'
+      if [ -f "$state_file" ]; then
+        "$jq" -e 'type == "object"' "$state_file" > /dev/null 2>&1 || fail_spec "existing .oikos-state.json is not a JSON object"
+        "$jq" -e '((.steps_done // []) | type == "array") and (([(.steps_done // [])[] | select(type != "number")] | length) == 0)' "$state_file" > /dev/null 2>&1 || fail_spec "state steps_done invalid"
+        steps_done=$("$jq" -c '.steps_done // []' "$state_file")
+        last_completed_step=$("$jq" -c '.last_completed_step // null' "$state_file")
+        prior_run_id=$("$jq" -r '.run_id // empty' "$state_file")
+        if [ -n "$prior_run_id" ] && [ "$prior_run_id" != "$run_id" ]; then
+          resumed_from_run_id=$("$jq" -cn --arg r "$prior_run_id" '$r')
+        fi
+      fi
+      write_state() {
+        ws_phase="$1"
+        tmp_state="$state_file.tmp"
+        "$jq" -cn \
+          --arg task_id "$task_id" \
+          --arg run_id "$run_id" \
+          --arg phase "$ws_phase" \
+          --argjson steps_done "$steps_done" \
+          --argjson last_completed_step "$last_completed_step" \
+          --argjson resumed_from_run_id "$resumed_from_run_id" \
+          --argjson steps_total "$steps_total" \
+          --arg updated_at "$("$coreutils/date" -u +%Y-%m-%dT%H:%M:%SZ)" \
+          '{task_id: $task_id, run_id: $run_id, phase: $phase, steps_done: $steps_done, last_completed_step: $last_completed_step, resumed_from_run_id: $resumed_from_run_id, steps_total: $steps_total, updated_at: $updated_at}' \
+          > "$tmp_state"
+        "$coreutils/mv" -f "$tmp_state" "$state_file"
+        "$coreutils/sync"
+      }
+      rm -f "$out_root/.oikos-status" "$out_root/.oikos-output.log"
+      : > "$out_root/.oikos-output.log"
+      out_bytes=0
+      append_output() {
+        remaining=$((max_output_bytes - out_bytes))
+        if [ "$remaining" -gt 0 ]; then
+          "$coreutils/head" -c "$remaining" "$1" >> "$out_root/.oikos-output.log"
+          out_bytes=$("$coreutils/stat" -c %s "$out_root/.oikos-output.log")
+        fi
+      }
+      run_as_task() {
+        step_index="$1"
+        step_command="$2"
+        PATH="/run/current-system/sw:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+      }
+      write_state running
+      "$coreutils/chown" task "$out_root"
+      "$coreutils/mkdir" -p "$workspace_root/work"
+      "$coreutils/chown" task "$workspace_root/work"
+      outcome_phase=done
+      outcome_rc=0
+      export OIKOS_RUN_ID="$run_id"
+      if [ "$steps_json" = "null" ]; then
+        tmp_out=$("$coreutils/mktemp")
+        set +e
+        run_as_task -1 "$task_command" > "$tmp_out" 2>&1
+        rc=$?
+        set -e
+        append_output "$tmp_out"
+        "$coreutils/rm" -f "$tmp_out"
+        if [ "$rc" -ne 0 ]; then outcome_phase=failed; outcome_rc="$rc"; fi
+      else
+        if [ -n "$pause_after" ]; then
+          initial_done=$(printf '%s' "$steps_done" | "$jq" 'length')
+          if [ "$initial_done" -ge "$pause_after" ] && [ "$initial_done" -lt "$steps_total" ]; then
+            outcome_phase=paused
+            outcome_rc=86
+          fi
+        fi
+        step_index=0
+        while [ "$outcome_phase" != "paused" ] && [ "$step_index" -lt "$steps_total" ]; do
+          already=$(printf '%s' "$steps_done" | "$jq" -c --argjson idx "$step_index" 'index($idx) != null')
+          if [ "$already" = "true" ]; then
+            step_index=$((step_index + 1))
+            continue
+          fi
+          step_command=$("$jq" -r --argjson idx "$step_index" '.steps[$idx]' "$spec")
+          tmp_out=$("$coreutils/mktemp")
+          set +e
+          run_as_task "$step_index" "$step_command" > "$tmp_out" 2>&1
+          rc=$?
+          set -e
+          append_output "$tmp_out"
+          "$coreutils/rm" -f "$tmp_out"
+          if [ "$rc" -ne 0 ]; then
+            outcome_phase=failed
+            outcome_rc="$rc"
+            break
+          fi
+          steps_done=$(printf '%s' "$steps_done" | "$jq" -c --argjson idx "$step_index" '. + [$idx]')
+          last_completed_step="$step_index"
+          done_count=$(printf '%s' "$steps_done" | "$jq" 'length')
+          if [ -n "$pause_after" ] && [ "$done_count" -ge "$pause_after" ] && [ "$done_count" -lt "$steps_total" ]; then
+            outcome_phase=paused
+            outcome_rc=86
+            break
+          fi
+          write_state running
+          step_index=$((step_index + 1))
+        done
+      fi
+      write_state "$outcome_phase"
+      printf '%s' "$outcome_rc" > "$out_root/.oikos-status"
+      "$coreutils/sync"
+      if [ "$outcome_phase" = "paused" ]; then
+        printf 'OIKOS_TASK_PAUSED steps_done=%s\n' "$steps_done" > /dev/console || true
+      fi
+      printf 'OIKOS_TASK_DONE rc=%s\n' "$outcome_rc" > /dev/console || true
+      # OIKOS_GUEST_SCRIPT_END
     '';
   };
   systemd.tmpfiles.rules = [
