@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "formal/runtime-spec.schema.json",
+  "title": "oikos runtime spec 與 kernel-contract 介面",
+  "description": "runtimeSpec: launcher 啟動時產生、經 workspace 通道傳入 guest init 的 per-run 規格（不烘進 guest closure）。kernelContractRecord: record 子集的介面欄位定義（record.json 本體為外部產出、非權威，見 $defs.kernelContractRecord 說明）。env_digest = 通用 guest closure 的 store path 清單 canonical 排序後 SHA256（生成方式見 shared/sandbox.nix）；vcpu/mem_mib 為 UNDECIDED-RES（guest 只驗證型別，實際 VMM 配置仍為 evaluation 時 generic 預設，見 shared/task-guest.nix）。",
+  "$ref": "#/$defs/runtimeSpec",
+  "$defs": {
+    "runtimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "run_id",
+        "timeout_seconds",
+        "vcpu",
+        "mem_mib",
+        "command",
+        "workspace",
+        "account"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vcpu": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "UNDECIDED-RES：型別驗證已實作，實際生效值仍為 evaluation 時 generic guest 預設（firecracker runner 在 evaluation 時把 microvm.vcpu 烘入 machine-config.vcpu_count；microvm-run 腳本無環境覆寫入口）。"
+        },
+        "mem_mib": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "UNDECIDED-RES：型別驗證已實作，實際生效值仍為 evaluation 時 generic guest 預設（firecracker runner 在 evaluation 時把 microvm.mem 烘入 machine-config.mem_size_mib；microvm-run 腳本無環境覆寫入口）。"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace": {
+          "const": "/workspace"
+        },
+        "account": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "kernelContractRecord": {
+      "type": "object",
+      "description": "kernel-contract 介面欄位子集。record.json 保留為外部產出、內容不含簽章、非權威；本定義只規範欄位名與型別，允許額外欄位（如 name、envDigest、startedAt、outputBytes、error）供既有讀者相容。",
+      "additionalProperties": true,
+      "required": [
+        "env_digest",
+        "vm_spec_digest",
+        "task_id",
+        "run_id",
+        "status",
+        "outputHash",
+        "truncated"
+      ],
+      "properties": {
+        "env_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "通用 guest closure store path 清單 LC_ALL=C canonical 排序後 SHA256；不含 timeout/command/task 名。"
+        },
+        "vm_spec_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "本次 run 的 runtimeSpec canonical JSON（jq -cS 排序鍵緊湊輸出）SHA256。"
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "integer"
+        },
+        "outputHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

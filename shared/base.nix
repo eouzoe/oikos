@@ -40,7 +40,7 @@
 
   time.timeZone = "Asia/Taipei";
 
-  users.users.ops = {
+  users.users.${facts.homeUser} = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
     openssh.authorizedKeys.keys = [ facts.sshAuthorizedKey ];
