@@ -49,6 +49,18 @@ in
       systemPath = eval.system;
     }
   ) evalHosts;
+  runTasks = builtins.mapAttrs (
+    name: facts:
+    builtins.listToAttrs (
+      map (task: {
+        name = task.name;
+        value = oikosLib.mkTaskRunner {
+          hostName = name;
+          inherit task;
+        };
+      }) facts.sandboxTasks
+    )
+  ) (pkgs.lib.filterAttrs (_: facts: (facts.sandboxTasks or [ ]) != [ ]) hostFacts);
   bundle = pkgs.callPackage ./pkgs/oikos-bundle.nix { };
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
   newAccount = pkgs.callPackage ./pkgs/oikos-new-account.nix { };
