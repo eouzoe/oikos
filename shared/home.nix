@@ -18,6 +18,8 @@ in
   home.homeDirectory =
     if homeDirectoryOverride != "" then
       homeDirectoryOverride
+    else if pkgs.stdenv.isDarwin then
+      "/Users/${facts.homeUser}"
     else
       "/home/${facts.homeUser}";
   home.stateVersion = "26.11";

@@ -531,12 +531,124 @@ theorem scanStateAfter_take_insertAt_affectedChunkStart
   simp only [scanStateAfter]
   rw [take_insertAt_of_le xs k b _ (affectedChunkStart_le p gear xs k hk) hk]
 
+theorem scanStep_initScanState_flatten_eq_and_append_eq
+    (p : CdcParams) (gear : UInt8 -> UInt64) (st : ScanState) (b : UInt8)
+    (hflat : scanConsume p gear initScanState st.done.reverse.flatten =
+      { done := st.done, cur := [] })
+    (happ : scanConsume p gear initScanState
+        (st.done.reverse.flatten ++ st.cur) = st) :
+    scanConsume p gear initScanState
+        (scanStep p gear st b).done.reverse.flatten =
+      { done := (scanStep p gear st b).done, cur := [] } ∧
+    scanConsume p gear initScanState
+        ((scanStep p gear st b).done.reverse.flatten ++
+          (scanStep p gear st b).cur) =
+      scanStep p gear st b := by
+  by_cases hb : cdcBoundaryHit p gear (st.cur ++ [b]) = true
+  · have hstep : scanStep p gear st b =
+        { done := (st.cur ++ [b]) :: st.done, cur := [] } := by
+      simp [scanStep, hb]
+    have hflatstep :
+        (scanStep p gear st b).done.reverse.flatten =
+          (st.done.reverse.flatten ++ st.cur) ++ [b] := by
+      rw [hstep]
+      simp [List.reverse_cons, List.flatten_append, List.append_assoc]
+    have hscan : scanConsume p gear initScanState
+          (scanStep p gear st b).done.reverse.flatten =
+        scanStep p gear st b := by
+      rw [hflatstep, scanConsume_append, happ]
+      rfl
+    constructor
+    · rw [hscan, hstep]
+    · rw [hstep] at hscan ⊢
+      simpa using hscan
+  · have hbf : cdcBoundaryHit p gear (st.cur ++ [b]) = false := by
+      cases hbb : cdcBoundaryHit p gear (st.cur ++ [b]) with
+      | false => rfl
+      | true => exact absurd hbb hb
+    have hstep : scanStep p gear st b =
+        { done := st.done, cur := st.cur ++ [b] } := by
+      simp [scanStep, hbf]
+    constructor
+    · rw [hstep]
+      exact hflat
+    · have hscan : scanConsume p gear initScanState
+            ((scanStep p gear st b).done.reverse.flatten ++
+              (scanStep p gear st b).cur) =
+          scanStep p gear st b := by
+        rw [hstep, ← List.append_assoc, scanConsume_append, happ]
+        simp [scanConsume, scanStep, hbf]
+      exact hscan
+
+theorem scanConsume_initScanState_flatten_eq_and_append_eq
+    (p : CdcParams) (gear : UInt8 -> UInt64) (st : ScanState)
+    (xs : List UInt8)
+    (hflat : scanConsume p gear initScanState st.done.reverse.flatten =
+      { done := st.done, cur := [] })
+    (happ : scanConsume p gear initScanState
+        (st.done.reverse.flatten ++ st.cur) = st) :
+    scanConsume p gear initScanState
+        (scanConsume p gear st xs).done.reverse.flatten =
+      { done := (scanConsume p gear st xs).done, cur := [] } ∧
+    scanConsume p gear initScanState
+        ((scanConsume p gear st xs).done.reverse.flatten ++
+          (scanConsume p gear st xs).cur) =
+      scanConsume p gear st xs := by
+  induction xs generalizing st with
+  | nil =>
+      simp only [scanConsume_nil]
+      exact ⟨hflat, happ⟩
+  | cons b xs ih =>
+      rw [scanConsume_cons]
+      obtain ⟨hflat', happ'⟩ :=
+        scanStep_initScanState_flatten_eq_and_append_eq
+          p gear st b hflat happ
+      exact ih (st := scanStep p gear st b) hflat' happ'
+
 theorem scanStateAfter_take_affectedChunkStart_cur_eq_nil
     (p : CdcParams) (gear : UInt8 -> UInt64) (xs : List UInt8)
     (k : Nat) (hk : k ≤ xs.length) :
     (scanStateAfter p gear
       (xs.take (affectedChunkStart p gear xs k))).cur = [] := by
-  sorry
+  have hinitflat : scanConsume p gear initScanState
+        initScanState.done.reverse.flatten =
+      { done := initScanState.done, cur := [] } := by
+    simp [scanConsume, initScanState]
+  have hinitapp : scanConsume p gear initScanState
+        (initScanState.done.reverse.flatten ++ initScanState.cur) =
+      initScanState := by
+    simp [scanConsume, initScanState]
+  obtain ⟨hflat, -⟩ :=
+    scanConsume_initScanState_flatten_eq_and_append_eq
+      p gear initScanState (xs.take k) hinitflat hinitapp
+  have h : (scanConsume p gear initScanState (xs.take k)).done.reverse.flatten ++
+        (scanConsume p gear initScanState (xs.take k)).cur =
+      xs.take k := by
+    simpa [initScanState] using
+      scanConsume_flatten p gear initScanState (xs.take k)
+  have hle : affectedChunkStart p gear xs k ≤ k :=
+    affectedChunkStart_le p gear xs k hk
+  have htake : xs.take (affectedChunkStart p gear xs k) =
+      (scanConsume p gear initScanState (xs.take k)).done.reverse.flatten := by
+    calc xs.take (affectedChunkStart p gear xs k) =
+          (xs.take k).take (affectedChunkStart p gear xs k) := by
+          rw [List.take_take, Nat.min_eq_left hle]
+      _ = ((scanConsume p gear initScanState (xs.take k)).done.reverse.flatten ++
+            (scanConsume p gear initScanState (xs.take k)).cur).take
+            (affectedChunkStart p gear xs k) :=
+          congrArg (fun l : List UInt8 =>
+            l.take (affectedChunkStart p gear xs k)) h.symm
+      _ = (scanConsume p gear initScanState (xs.take k)).done.reverse.flatten := by
+          show ((scanConsume p gear initScanState (xs.take k)).done.reverse.flatten ++
+              (scanConsume p gear initScanState (xs.take k)).cur).take
+              (scanConsume p gear initScanState (xs.take k)).done.reverse.flatten.length =
+            (scanConsume p gear initScanState (xs.take k)).done.reverse.flatten
+          rw [List.take_append_of_le_length (Nat.le_refl _),
+            List.take_of_length_le (Nat.le_refl _)]
+  have hcur : (scanConsume p gear initScanState
+        (xs.take (affectedChunkStart p gear xs k))).cur = [] := by
+    rw [htake, hflat]
+  exact hcur
 
 theorem affectedChunkStart_flatten_done_eq_take (p : CdcParams)
     (gear : UInt8 -> UInt64) (xs : List UInt8) (k : Nat)
@@ -1071,7 +1183,56 @@ theorem cdcInsert_noCommonCut_counterexample_exists :
         origPre.length < xs.length →
         (scanStateAfter p gear origPre).cur = [] →
         ¬ (scanStateAfter p gear insPre).cur = [] := by
-  sorry
+  refine ⟨{ minChunk := 2, avgChunk := 2, maxChunk := 4, strictMod := 1,
+            looseMod := 1 },
+    fun _ => 0, [0, 0], 1, 0, by simp [CdcParams.Valid], by decide, by decide, ?_⟩
+  intro origPre insPre suf hxs hins _ha hlt horig
+  have hlenOrig : origPre.length + suf.length = 2 := by
+    have h := congrArg List.length hxs
+    simp at h
+    omega
+  have hlenIns : insPre.length + suf.length = 3 := by
+    have h := congrArg List.length hins
+    simp [insertAt] at h
+    omega
+  have hinsLen : insPre.length = origPre.length + 1 := by omega
+  have horigEq : origPre = ([0, 0] : List UInt8).take origPre.length := by
+    have h1 : (origPre ++ suf).take origPre.length = origPre := by
+      rw [List.take_append_of_le_length (Nat.le_refl _),
+        List.take_of_length_le (Nat.le_refl _)]
+    rw [← hxs] at h1
+    exact h1.symm
+  have hinsEq : insPre = (insertAt [0, 0] 0 1).take insPre.length := by
+    have h1 : (insPre ++ suf).take insPre.length = insPre := by
+      rw [List.take_append_of_le_length (Nat.le_refl _),
+        List.take_of_length_le (Nat.le_refl _)]
+    rw [← hins] at h1
+    exact h1.symm
+  by_cases h0 : origPre.length = 0
+  · have hinsEq1 : insPre = [1] := by
+      have hl : insPre.length = 1 := by omega
+      rw [hinsEq, hl]
+      simp [insertAt]
+    rw [hinsEq1]
+    decide
+  · have h1len : origPre.length = 1 := by
+      have hlt2 : origPre.length < 2 := by
+        simpa using hlt
+      omega
+    exfalso
+    have horigEq1 : origPre = [0] := by
+      calc origPre = ([0, 0] : List UInt8).take origPre.length := horigEq
+        _ = ([0, 0] : List UInt8).take 1 :=
+            congrArg (fun n : Nat => ([0, 0] : List UInt8).take n) h1len
+        _ = [0] := rfl
+    rw [horigEq1] at horig
+    have hcur : (scanStateAfter
+          { minChunk := 2, avgChunk := 2, maxChunk := 4, strictMod := 1,
+            looseMod := 1 }
+          (fun _ => 0) [0]).cur = [0] := by
+      decide
+    rw [hcur] at horig
+    simp at horig
 
 def encodeNat32LE (n : Nat) : List UInt8 :=
   [UInt8.ofNat (n % 256), UInt8.ofNat ((n / 256) % 256),
