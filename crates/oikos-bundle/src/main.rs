@@ -161,6 +161,22 @@ struct FileEntryOut {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct IdentityRemintPolicy {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    machine_id_policy: String,
+    #[serde(default)]
+    hostname_policy: String,
+    #[serde(default)]
+    credential_policy: String,
+    #[serde(default)]
+    random_seed_policy: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    vmgenid_policy: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Manifest {
     #[serde(default)]
     format: String,
@@ -176,6 +192,8 @@ struct Manifest {
     drv_path: Option<String>,
     #[serde(default)]
     algo: Algo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_remint: Option<IdentityRemintPolicy>,
     #[serde(default)]
     crypto: Crypto,
     #[serde(default)]
@@ -759,6 +777,14 @@ fn seal_cmd(args: &SealArgsFull) -> Res<Manifest> {
             frame_per_chunk: true,
             seekable_magic: "0x8f92eab1".to_string(),
         },
+        identity_remint: Some(IdentityRemintPolicy {
+            mode: "host-remint-on-restore-v1".to_string(),
+            machine_id_policy: "new-uuid-per-restore".to_string(),
+            hostname_policy: "derived-from-run-id".to_string(),
+            credential_policy: "pending-reauth".to_string(),
+            random_seed_policy: "new-seed-per-restore-guest-init-overwrite".to_string(),
+            vmgenid_policy: "unsupported-firecracker-guest-init-overwrites-var-lib-systemd-random-seed".to_string(),
+        }),
         crypto: Crypto {
             mode: "plaintext".to_string(),
             credentials_with_bundle: false,
@@ -1082,7 +1108,221 @@ fn restore_into_staging(
     Ok(())
 }
 
-fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest) -> Res<()> {
+struct InstanceIdentity {
+    run_id: String,
+    machine_id: String,
+    hostname: String,
+    random_seed: Vec<u8>,
+    random_seed_hex: String,
+}
+
+struct RemintOutcome {
+    deleted_paths: Vec<String>,
+    extra_paths: Vec<String>,
+}
+
+fn read_urandom(n: usize) -> Res<Vec<u8>> {
+    let mut buf = vec![0u8; n];
+    let mut f = File::open("/dev/urandom")?;
+    f.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn uuid_text(raw: &[u8]) -> Res<String> {
+    if raw.len() < 16 {
+        return Err(berr("隨機種子長度不足"));
+    }
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&raw[..16]);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex = hex_text(&b);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+fn hex_text(raw: &[u8]) -> String {
+    raw.iter().map(|x| format!("{:02x}", x)).collect()
+}
+
+fn new_instance_identity() -> Res<InstanceIdentity> {
+    let run_id = uuid_text(&read_urandom(16)?)?;
+    let stripped = run_id.replace('-', "");
+    let mut machine_id = hex_text(&read_urandom(16)?);
+    while machine_id == stripped {
+        machine_id = hex_text(&read_urandom(16)?);
+    }
+    let random_seed = read_urandom(256)?;
+    let random_seed_hex = hex_text(&random_seed);
+    let hostname = format!("oikos-{}", &stripped[..8]);
+    Ok(InstanceIdentity {
+        run_id,
+        machine_id,
+        hostname,
+        random_seed,
+        random_seed_hex,
+    })
+}
+
+fn is_credential_basename(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if low == "pending-reauth.json" || low == "identity-remint.json" {
+        return false;
+    }
+    if low.contains("credential") {
+        return true;
+    }
+    if matches!(
+        low.as_str(),
+        "session-token"
+            | "session_token"
+            | "session-token.json"
+            | "session_token.json"
+            | "token.json"
+            | "auth-token"
+            | "auth_token"
+            | "auth-token.json"
+            | "auth_token.json"
+    ) {
+        return true;
+    }
+    low.ends_with(".token")
+}
+
+fn is_ssh_host_key_basename(name: &str) -> bool {
+    name.starts_with("ssh_host_") && name.contains("_key")
+}
+
+fn remint_staging(root: &Path, identity: &InstanceIdentity) -> Res<RemintOutcome> {
+    let mut reminted: Vec<String> = Vec::new();
+    let mut deleted: Vec<String> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let full = entry.path();
+            let rel = full
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let base = entry.file_name().to_string_lossy().into_owned();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                if is_credential_basename(&base) || is_ssh_host_key_basename(&base) {
+                    fs::remove_file(&full)?;
+                    reminted.push(rel.clone());
+                    deleted.push(rel);
+                }
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(full);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            if is_credential_basename(&base) || is_ssh_host_key_basename(&base) {
+                fs::remove_file(&full)?;
+                reminted.push(rel.clone());
+                deleted.push(rel);
+                continue;
+            }
+            if rel == "etc/machine-id" || rel == "var/lib/dbus/machine-id" {
+                fs::write(&full, format!("{}\n", identity.machine_id))?;
+                fs::set_permissions(&full, fs::Permissions::from_mode(0o444))?;
+                reminted.push(rel);
+                continue;
+            }
+            if rel == "etc/hostname" {
+                fs::write(&full, format!("{}\n", identity.hostname))?;
+                fs::set_permissions(&full, fs::Permissions::from_mode(0o644))?;
+                reminted.push(rel);
+                continue;
+            }
+            if matches!(base.as_str(), "random-seed" | "urandom-seed" | "random_seed") {
+                fs::write(&full, &identity.random_seed)?;
+                fs::set_permissions(&full, fs::Permissions::from_mode(0o600))?;
+                reminted.push(rel);
+                continue;
+            }
+            if base == ".oikos-state.json" || base == "runtime-spec.json" {
+                let text = fs::read_to_string(&full)?;
+                let mut value: serde_json::Value = serde_json::from_str(&text)?;
+                if let Some(obj) = value.as_object_mut() {
+                    let prior = obj
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    if base == ".oikos-state.json" || obj.contains_key("run_id") {
+                        obj.insert(
+                            "run_id".to_string(),
+                            serde_json::Value::String(identity.run_id.clone()),
+                        );
+                    }
+                    if base == ".oikos-state.json" {
+                        if let Some(p) = prior {
+                            if !p.is_empty() && p != identity.run_id {
+                                obj.insert(
+                                    "resumed_from_run_id".to_string(),
+                                    serde_json::Value::String(p),
+                                );
+                            }
+                        }
+                    }
+                }
+                let mut out = serde_json::to_string_pretty(&value)?;
+                out.push('\n');
+                fs::write(&full, out)?;
+                reminted.push(rel);
+                continue;
+            }
+        }
+    }
+    reminted.sort();
+    let creds = root.join("creds");
+    fs::create_dir_all(&creds)?;
+    let pending = creds.join("pending-reauth.json");
+    fs::write(
+        &pending,
+        "{\"credential_mode\":\"pending_reauth\",\"state\":\"pending-reauth\"}\n",
+    )?;
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600))?;
+    let record = serde_json::json!({
+        "credential_mode": "pending_reauth",
+        "credential_state": "pending-reauth",
+        "format": "oikos-identity-remint/1",
+        "hostname": identity.hostname,
+        "machine_id": identity.machine_id,
+        "random_seed_hex": identity.random_seed_hex,
+        "reminted_paths": reminted,
+        "run_id": identity.run_id,
+        "seed_policy": "host-urandom-seed-guest-init-overwrite-systemd-random-seed",
+        "ssh_host_key_mode": "removed-pending-regeneration",
+        "vmgenid": "unsupported-firecracker-guest-init-seed-overwrite"
+    });
+    let identity_path = root.join("identity-remint.json");
+    let mut text = serde_json::to_string_pretty(&record)?;
+    text.push('\n');
+    fs::write(&identity_path, text)?;
+    fs::set_permissions(&identity_path, fs::Permissions::from_mode(0o600))?;
+    Ok(RemintOutcome {
+        deleted_paths: deleted,
+        extra_paths: vec![
+            "creds/pending-reauth.json".to_string(),
+            "identity-remint.json".to_string(),
+        ],
+    })
+}
+
+fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &RemintOutcome) -> Res<()> {
     if !dest.exists() {
         fs::rename(staging, dest)?;
         return Ok(());
@@ -1127,6 +1367,29 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest) -> Res<()> {
             fs::remove_file(&to)?;
         }
         fs::rename(&from, &to)?;
+    }
+    for rel in &remint.extra_paths {
+        let from = staging.join(rel);
+        if !from.exists() {
+            continue;
+        }
+        let to = dest.join(rel);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if to.is_symlink() || to.exists() {
+            if to.is_dir() && !to.is_symlink() {
+                return Err(berr(format!("還原目標路徑衝突：{}", rel)));
+            }
+            fs::remove_file(&to)?;
+        }
+        fs::rename(&from, &to)?;
+    }
+    for rel in &remint.deleted_paths {
+        let target = dest.join(rel);
+        if target.is_symlink() || target.is_file() {
+            fs::remove_file(&target)?;
+        }
     }
     let mut dirs: Vec<&FileEntryOut> = manifest
         .files
@@ -1221,6 +1484,7 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         Some(p) => Some(File::open(p)?),
         None => None,
     };
+    let identity = new_instance_identity()?;
     let staging = make_staging_dir(&dest)?;
     let outcome = restore_into_staging(
         &manifest,
@@ -1233,7 +1497,8 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         &local_map,
         workers,
     )
-    .and_then(|()| commit_staging(&staging, &dest, &manifest));
+    .and_then(|()| remint_staging(&staging, &identity))
+    .and_then(|remint| commit_staging(&staging, &dest, &manifest, &remint));
     if let Err(e) = outcome {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);

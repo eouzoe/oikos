@@ -23,6 +23,8 @@ let
     ) (builtins.filter (d: d != "") topDirs);
 in
 {
+  environment.systemPackages = [ pkgs.findutils ];
+
   environment.etc = builtins.listToAttrs (
     map (f: {
       name = "oikos/claude/${f.relPath}";
@@ -64,6 +66,14 @@ in
       size = 64;
       fsType = "ext4";
     }
+    {
+      image = "secrets.img";
+      mountPoint = "/run/secrets";
+      readOnly = true;
+      autoCreate = false;
+      size = 16;
+      fsType = "ext4";
+    }
   ];
   microvm.vcpu = genericVcpu;
 
@@ -82,10 +92,12 @@ in
       "local-fs.target"
       "workspace.mount"
       "oikos-out.mount"
+      "run-secrets.mount"
     ];
     wants = [
       "workspace.mount"
       "oikos-out.mount"
+      "run-secrets.mount"
     ];
     serviceConfig.Type = "oneshot";
     script = ''
@@ -131,6 +143,10 @@ in
       task_command=$("$jq" -r '.command' "$spec")
       task_id=$("$jq" -r '.task_id' "$spec")
       run_id=$("$jq" -r '.run_id' "$spec")
+      remint_file="$workspace_root/identity-remint.json"
+      machine_id_value=""
+      hostname_value=""
+      random_seed_hex=""
       steps_json=$("$jq" -c '.steps // null' "$spec")
       pause_after=$("$jq" -r '.pause_after_step // empty' "$spec")
       steps_total=0
@@ -155,6 +171,59 @@ in
           resumed_from_run_id=$("$jq" -cn --arg r "$prior_run_id" '$r')
         fi
       fi
+      apply_identity_remint() {
+        [ -f "$remint_file" ] || return 0
+        "$jq" -e 'type == "object"' "$remint_file" > /dev/null 2>&1 || fail_spec "identity-remint.json is not a JSON object"
+        remint_format=$("$jq" -r '.format // empty' "$remint_file")
+        [ "$remint_format" = "oikos-identity-remint/1" ] || fail_spec "identity-remint.json format unsupported"
+        remint_run_id=$("$jq" -r '.run_id // empty' "$remint_file")
+        [ "$remint_run_id" = "$run_id" ] || fail_spec "identity-remint.json run_id mismatch"
+        machine_id_value=$("$jq" -r '.machine_id // empty' "$remint_file")
+        hostname_value=$("$jq" -r '.hostname // empty' "$remint_file")
+        random_seed_hex=$("$jq" -r '.random_seed_hex // empty' "$remint_file")
+        case "$machine_id_value" in *[!0-9a-f]*|"") fail_spec "identity-remint.json machine_id invalid" ;; esac
+        [ ''${#machine_id_value} -eq 32 ] || fail_spec "identity-remint.json machine_id length invalid"
+        case "$hostname_value" in *[!a-z0-9-]*|""|-|-*|*-) fail_spec "identity-remint.json hostname invalid" ;; esac
+        [ ''${#hostname_value} -ge 1 ] || fail_spec "identity-remint.json hostname invalid"
+        [ ''${#hostname_value} -le 63 ] || fail_spec "identity-remint.json hostname invalid"
+        case "$random_seed_hex" in *[!0-9a-f]*|"") fail_spec "identity-remint.json random_seed_hex invalid" ;; esac
+        [ ''${#random_seed_hex} -eq 512 ] || fail_spec "identity-remint.json random_seed_hex length invalid"
+        if command -v find > /dev/null 2>&1; then
+          find "$workspace_root" -type f \( -name '*credential*' -o -name 'session-token*' -o -name 'session_token*' -o -name 'auth-token*' -o -name 'auth_token*' -o -name 'token.json' -o -name '*.token' \) -delete
+          find "$workspace_root" -type l \( -name '*credential*' -o -name 'ssh_host_*_key*' \) -delete
+        fi
+        "$coreutils/mkdir" -p "$workspace_root/creds"
+        printf '{"credential_mode":"pending_reauth","state":"pending-reauth"}\n' > "$workspace_root/creds/pending-reauth.json"
+        "$coreutils/chmod" 0600 "$workspace_root/creds/pending-reauth.json"
+        for key_file in /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub; do
+          [ -e "$key_file" ] || continue
+          "$coreutils/rm" -f "$key_file"
+        done
+        if command -v ssh-keygen > /dev/null 2>&1; then
+          ssh-keygen -A > /dev/null 2>&1 || true
+        fi
+        "$coreutils/rm" -f /etc/machine-id
+        printf '%s\n' "$machine_id_value" > /etc/machine-id
+        "$coreutils/chmod" 0444 /etc/machine-id
+        if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ]; then
+          printf '%s\n' "$machine_id_value" > /var/lib/dbus/machine-id
+          "$coreutils/chmod" 0444 /var/lib/dbus/machine-id
+        fi
+        "$coreutils/rm" -f /etc/hostname
+        printf '%s\n' "$hostname_value" > /etc/hostname
+        "$coreutils/chmod" 0644 /etc/hostname
+        printf '%s' "$hostname_value" > /proc/sys/kernel/hostname
+        "$coreutils/mkdir" -p /var/lib/systemd
+        seed_remaining="$random_seed_hex"
+        seed_format=""
+        while [ -n "$seed_remaining" ]; do
+          seed_pair=$(printf '%s' "$seed_remaining" | "$coreutils/cut" -c1-2)
+          seed_remaining=$(printf '%s' "$seed_remaining" | "$coreutils/cut" -c3-)
+          seed_format="$seed_format\\x$seed_pair"
+        done
+        "$coreutils/printf" "$seed_format" > /var/lib/systemd/random-seed
+        "$coreutils/chmod" 0600 /var/lib/systemd/random-seed
+      }
       write_state() {
         ws_phase="$1"
         tmp_state="$state_file.tmp"
@@ -185,8 +254,15 @@ in
       run_as_task() {
         step_index="$1"
         step_command="$2"
-        PATH="/run/current-system/sw:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+        PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
       }
+      prepare_secrets_mount() {
+        [ -d /run/secrets ] || return 0
+        "$coreutils/chown" task:users /run/secrets > /dev/null 2>&1 || true
+        "$coreutils/chmod" 0500 /run/secrets > /dev/null 2>&1 || true
+      }
+      apply_identity_remint
+      prepare_secrets_mount
       write_state running
       "$coreutils/chown" task "$out_root"
       "$coreutils/mkdir" -p "$workspace_root/work"

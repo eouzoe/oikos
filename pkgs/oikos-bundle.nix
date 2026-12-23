@@ -349,6 +349,95 @@ let
         return entries
 
 
+    def _uuid_text(raw: bytes) -> str:
+        b = bytearray(raw[:16])
+        b[6] = (b[6] & 0x0F) | 0x40
+        b[8] = (b[8] & 0x3F) | 0x80
+        h = bytes(b).hex()
+        return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+
+
+    def _new_instance_identity() -> dict:
+        run_id = _uuid_text(os.urandom(16))
+        machine_id = os.urandom(16).hex()
+        while machine_id == run_id.replace("-", ""):
+            machine_id = os.urandom(16).hex()
+        seed = os.urandom(256)
+        return {"run_id": run_id, "machine_id": machine_id, "hostname": "oikos-" + run_id.replace("-", "")[:8], "random_seed_hex": seed.hex(), "random_seed": seed}
+
+
+    def _is_credential_basename(name: str) -> bool:
+        low = name.lower()
+        if low in ("pending-reauth.json", "identity-remint.json"):
+            return False
+        if "credential" in low:
+            return True
+        if low in ("session-token", "session_token", "session-token.json", "session_token.json", "token.json", "auth-token", "auth_token", "auth-token.json", "auth_token.json"):
+            return True
+        return low.endswith(".token")
+
+
+    def _is_ssh_host_key_basename(name: str) -> bool:
+        return name.startswith("ssh_host_") and "_key" in name
+
+
+    def _apply_identity_remint(dest, identity: dict) -> dict:
+        dest = Path(dest)
+        reminted: list[str] = []
+        for root, dirs, files in os.walk(dest, followlinks=False):
+            dirs.sort()
+            for name in list(dirs):
+                full = Path(root) / name
+                if full.is_symlink() and (_is_credential_basename(name) or _is_ssh_host_key_basename(name)):
+                    rel = full.relative_to(dest).as_posix()
+                    full.unlink()
+                    reminted.append(rel)
+                    dirs.remove(name)
+            for name in sorted(files):
+                full = Path(root) / name
+                rel = full.relative_to(dest).as_posix()
+                if _is_credential_basename(name) or _is_ssh_host_key_basename(name):
+                    full.unlink()
+                    reminted.append(rel)
+                    continue
+                if rel in ("etc/machine-id", "var/lib/dbus/machine-id") and not full.is_symlink():
+                    full.write_text(identity["machine_id"] + "\n", encoding="utf-8")
+                    os.chmod(full, 0o444)
+                    reminted.append(rel)
+                    continue
+                if rel == "etc/hostname" and not full.is_symlink():
+                    full.write_text(identity["hostname"] + "\n", encoding="utf-8")
+                    os.chmod(full, 0o644)
+                    reminted.append(rel)
+                    continue
+                if name in ("random-seed", "urandom-seed", "random_seed") and not full.is_symlink():
+                    full.write_bytes(identity["random_seed"])
+                    os.chmod(full, 0o600)
+                    reminted.append(rel)
+                    continue
+                if name in (".oikos-state.json", "runtime-spec.json") and not full.is_symlink():
+                    obj = json.loads(full.read_text(encoding="utf-8"))
+                    if isinstance(obj, dict):
+                        prior = obj.get("run_id")
+                        if name == ".oikos-state.json" or "run_id" in obj:
+                            obj["run_id"] = identity["run_id"]
+                        if name == ".oikos-state.json" and isinstance(prior, str) and prior and prior != identity["run_id"]:
+                            obj["resumed_from_run_id"] = prior
+                        full.write_text(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                        reminted.append(rel)
+                    continue
+        creds = dest / "creds"
+        creds.mkdir(parents=True, exist_ok=True)
+        pending = creds / "pending-reauth.json"
+        pending.write_text('{"credential_mode":"pending_reauth","state":"pending-reauth"}\n', encoding="utf-8")
+        os.chmod(pending, 0o600)
+        record = {"format": "oikos-identity-remint/1", "run_id": identity["run_id"], "machine_id": identity["machine_id"], "hostname": identity["hostname"], "credential_mode": "pending_reauth", "credential_state": "pending-reauth", "random_seed_hex": identity["random_seed_hex"], "seed_policy": "host-urandom-seed-guest-init-overwrite-systemd-random-seed", "ssh_host_key_mode": "removed-pending-regeneration", "vmgenid": "unsupported-firecracker-guest-init-seed-overwrite", "reminted_paths": sorted(reminted)}
+        identity_path = dest / "identity-remint.json"
+        identity_path.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.chmod(identity_path, 0o600)
+        return record
+
+
     def seal(src_dir, bundle_dir, *, version_refs, capability_set=("caps:v1",), namespace_config: str = "ns:oikos", env_bundle: str = "bundle:v1", avg_chunk: int = DEFAULT_AVG_CHUNK, zstd_level: int = DEFAULT_ZSTD_LEVEL, workers: int = DEFAULT_WORKERS, credentials_with_bundle: bool = False, ciphertext_only: bool = False, drv_path: str | None = None) -> dict:
         """封存目錄樹為 bundle（manifest.json + pack.zst），回傳 manifest。
 
@@ -434,6 +523,14 @@ let
                 "zstd_level": zstd_level,
                 "frame_per_chunk": True,
                 "seekable_magic": "0x8f92eab1",
+            },
+            "identity_remint": {
+                "mode": "host-remint-on-restore-v1",
+                "machine_id_policy": "new-uuid-per-restore",
+                "hostname_policy": "derived-from-run-id",
+                "credential_policy": "pending-reauth",
+                "random_seed_policy": "new-seed-per-restore-guest-init-overwrite",
+                "vmgenid_policy": "unsupported-firecracker-guest-init-overwrites-var-lib-systemd-random-seed",
             },
             "crypto": {
                 "mode": "plaintext",
@@ -538,6 +635,7 @@ let
             os.close(pack_fd)
             if local_fd is not None:
                 os.close(local_fd)
+        _apply_identity_remint(dest, _new_instance_identity())
         return manifest
 
 
