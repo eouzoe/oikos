@@ -594,20 +594,19 @@ let
         raise SystemExit(main())
     # OIKOS_BUNDLE_SOURCE_END
   '';
-  sourceFile = pkgs.writeText "oikos-bundle.py" pythonSource;
 in
-pkgs.stdenvNoCC.mkDerivation {
+pkgs.rustPlatform.buildRustPackage {
   pname = "oikos-bundle";
   version = "0.1.0";
-  src = sourceFile;
-  dontUnpack = true;
-  nativeBuildInputs = [ pkgs.makeWrapper ];
-  installPhase = ''
-    mkdir -p $out/bin
-    install -m 0755 $src $out/bin/oikos-bundle
-    wrapProgram $out/bin/oikos-bundle --prefix PYTHONPATH : "${pythonEnv}/${pythonEnv.sitePackages}"
+  src = ../crates/oikos-bundle;
+  cargoLock = {
+    lockFile = ../crates/oikos-bundle/Cargo.lock;
+  };
+  preBuild = ''
+    unset ZSTD_SYS_USE_PKG_CONFIG
   '';
   passthru.pythonEnv = pythonEnv;
+  passthru.pythonSource = pythonSource;
   meta = {
     description = "oikos bundle seal/restore：BLAKE3 內容定址、Gear CDC 切塊、zstd seekable pack";
     mainProgram = "oikos-bundle";
