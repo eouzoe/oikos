@@ -34,6 +34,31 @@ let
     };
   };
   evalGuest = _task: evalGuestEnv;
+  mkTaskRunner =
+    { hostName, task }:
+    let
+      pkgs = import sources.nixpkgs { inherit system; };
+      guestPkgs = pkgs;
+      closureInfo = guestPkgs.closureInfo {
+        rootPaths = [ evalGuestEnv.system ];
+      };
+      envRecord = pkgs.runCommand "oikos-env-record.json" { } ''
+        digest=$(LC_ALL=C ${pkgs.coreutils}/bin/sort ${closureInfo}/store-paths | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -d" " -f1)
+        printf '{"env_digest":"%s","drvPath":"%s"}\n' "$digest" "${builtins.unsafeDiscardStringContext evalGuestEnv.system.drvPath}" > $out
+      '';
+      runnerPath = (evalHost hostName).config.microvm.vms.env.config.config.microvm.declaredRunner;
+      workspaceStaging = pkgs.runCommand "${task.name}-workspace" { } ''
+        cp -r ${task.workspace} $out
+      '';
+    in
+    pkgs.callPackage ./pkgs/oikos-run-task.nix {
+      inherit
+        task
+        envRecord
+        runnerPath
+        workspaceStaging
+        ;
+    };
   evalHost =
     name:
     import "${sources.nixpkgs}/nixos" {
@@ -46,5 +71,11 @@ let
     };
 in
 {
-  inherit evalHost evalGuest evalGuestEnv envFiles;
+  inherit
+    evalHost
+    evalGuest
+    evalGuestEnv
+    envFiles
+    mkTaskRunner
+    ;
 }
