@@ -11,6 +11,8 @@ hosts/*/id_ed25519
 __pycache__/
 secret
 secret.lock
+target/
+crates/*/target/
 notify.vsock*
 *.sock
 *.sock.old

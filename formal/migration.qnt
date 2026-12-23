@@ -529,4 +529,369 @@ module migration {
     { id: "UNDECIDED-3", subject: "ciphertext_algorithm_key_model", values: Set("payload_ciphertext", "credential_ciphertext_ref", "algorithm", "params", "key_generation", "key_split", "key_revocation") },
     { id: "UNDECIDED-4", subject: "axes_combination_compatibility", values: Set("credentialsWithBundle", "ciphertextOnly", "operator_selected_combination") }
   )
+
+  type CdcScanStateSmall = { done: List[List[int]], cur: List[int] }
+
+  pure val CdcSmallMin: int = 2
+
+  pure val CdcSmallAvg: int = 4
+
+  pure val CdcSmallMax: int = 8
+
+  pure val CdcSmallAlphabet: Set[int] = Set(0, 1, 2)
+
+  pure def cdcSmallGearValue(b: int): int =
+    (b * 37 + 11) % 64
+
+  pure def cdcSmallGearStep(h: int, b: int): int =
+    ((h * 2) + cdcSmallGearValue(b)) % 64
+
+  pure def cdcSmallPow3(n: int): int =
+    if (n == 0) 1
+    else if (n == 1) 3
+    else if (n == 2) 9
+    else if (n == 3) 27
+    else if (n == 4) 81
+    else if (n == 5) 243
+    else if (n == 6) 729
+    else if (n == 7) 2187
+    else 6561
+
+  pure def cdcSmallGearHashFrom(h: int, xs: List[int]): int =
+    xs.foldl(h, (acc, b) => cdcSmallGearStep(acc, b))
+
+  pure def cdcSmallGearExpansion(xs: List[int]): int =
+    xs.foldl(0, (acc, b) => 2 * acc + cdcSmallGearValue(b))
+
+  pure def cdcSmallBoundary(cur: List[int]): bool =
+    if (cur.length() >= CdcSmallMax) true
+    else if (cur.length() >= CdcSmallMin)
+      if (cur.length() < CdcSmallAvg) cdcSmallGearHashFrom(0, cur) % 8 == 0
+      else cdcSmallGearHashFrom(0, cur) % 2 == 0
+    else false
+
+  pure def cdcSmallScanStep(st: CdcScanStateSmall, b: int): CdcScanStateSmall =
+    val cur2 = st.cur.append(b)
+    if (cdcSmallBoundary(cur2))
+      { done: st.done.append(cur2), cur: [] }
+    else
+      { done: st.done, cur: cur2 }
+
+  pure def cdcSmallScanConsume(st: CdcScanStateSmall, xs: List[int]): CdcScanStateSmall =
+    xs.foldl(st, (s, b) => cdcSmallScanStep(s, b))
+
+  pure val cdcSmallInitState: CdcScanStateSmall = { done: [], cur: [] }
+
+  pure def cdcSmallStateAfter(xs: List[int]): CdcScanStateSmall =
+    cdcSmallScanConsume(cdcSmallInitState, xs)
+
+  pure def cdcSmallChunksFromState(st: CdcScanStateSmall, xs: List[int]): List[List[int]] =
+    val finalState = cdcSmallScanConsume(st, xs)
+    if (finalState.cur.length() == 0) finalState.done
+    else finalState.done.concat([finalState.cur])
+
+  pure def cdcSmallChunks(xs: List[int]): List[List[int]] =
+    cdcSmallChunksFromState(cdcSmallInitState, xs)
+
+  pure def cdcSmallFlatten(chunks: List[List[int]]): List[int] =
+    chunks.foldl([], (acc, c) => acc.concat(c))
+
+  pure def cdcSmallTake(xs: List[int], n: int): List[int] =
+    xs.slice(0, if (n < xs.length()) n else xs.length())
+
+  pure def cdcSmallDrop(xs: List[int], n: int): List[int] =
+    if (n < xs.length()) xs.slice(n, xs.length()) else []
+
+  pure def cdcSmallInsertAt(xs: List[int], k: int, b: int): List[int] =
+    cdcSmallTake(xs, k).concat([b]).concat(cdcSmallDrop(xs, k))
+
+  pure def cdcSmallAffectedStart(xs: List[int], k: int): int =
+    cdcSmallFlatten(cdcSmallStateAfter(cdcSmallTake(xs, k)).done).length()
+
+  pure def cdcSmallInsertCurLength(xs: List[int], k: int): int =
+    cdcSmallStateAfter(cdcSmallTake(xs, k)).cur.length()
+
+  type CdcPickStateSmall = { picked: List[List[int]], pos: int, stopped: bool }
+
+  pure def cdcSmallChunksBefore(chunks: List[List[int]], limit: int, acc: int): List[List[int]] =
+    val result = chunks.foldl({ picked: [], pos: acc, stopped: false },
+      (s, c) => if (s.stopped) s
+        else if (s.pos + c.length() <= limit)
+          { picked: s.picked.append(c), pos: s.pos + c.length(), stopped: false }
+        else { picked: s.picked, pos: s.pos, stopped: true })
+    result.picked
+
+  type CdcDropStateSmall = { rest: List[List[int]], pos: int, dropping: bool }
+
+  pure def cdcSmallChunksAfter(chunks: List[List[int]], pos: int, acc: int): List[List[int]] =
+    val result = chunks.foldl({ rest: [], pos: acc, dropping: true },
+      (s, c) => if (s.dropping and s.pos + c.length() <= pos)
+          { rest: s.rest, pos: s.pos + c.length(), dropping: true }
+        else { rest: s.rest.append(c), pos: s.pos + c.length(), dropping: false })
+    result.rest
+
+  pure def cdcSmallPrefixOk(xs: List[int], k: int, b: int): bool =
+    val cs = cdcSmallAffectedStart(xs, k)
+    val beforeOrig = cdcSmallChunksBefore(cdcSmallChunks(xs), cs, 0)
+    val beforeIns = cdcSmallChunksBefore(cdcSmallChunks(cdcSmallInsertAt(xs, k, b)), cs, 0)
+    beforeOrig == beforeIns and cdcSmallFlatten(beforeOrig) == cdcSmallTake(xs, cs)
+
+  pure def cdcSmallCommonCutAt(xs: List[int], k: int, b: int, p: int): bool =
+    p < xs.length()
+    and cdcSmallAffectedStart(xs, k) <= p
+    and cdcSmallDrop(xs, p) == cdcSmallDrop(cdcSmallInsertAt(xs, k, b), p + 1)
+    and cdcSmallStateAfter(cdcSmallTake(xs, p)).cur.length() == 0
+    and cdcSmallStateAfter(cdcSmallTake(cdcSmallInsertAt(xs, k, b), p + 1)).cur.length() == 0
+
+  pure def cdcSmallResyncOk(xs: List[int], k: int, b: int): bool =
+    (0.to(xs.length())).forall(p =>
+      cdcSmallCommonCutAt(xs, k, b, p) implies
+        cdcSmallChunksAfter(cdcSmallChunks(xs), p, 0)
+          == cdcSmallChunksAfter(cdcSmallChunks(cdcSmallInsertAt(xs, k, b)), p + 1, 0))
+
+  pure def cdcSmallCommonCutExists(xs: List[int], k: int, b: int): bool =
+    (0.to(xs.length())).exists(p => cdcSmallCommonCutAt(xs, k, b, p))
+
+  pure def cdcSmallDigitAt(code: int, pos: int): int =
+    (code / cdcSmallPow3(pos)) % 3
+
+  pure def cdcSmallStringOfLen(code: int, len: int): List[int] =
+    if (len == 0) []
+    else if (len == 1) [cdcSmallDigitAt(code, 0)]
+    else if (len == 2) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1)]
+    else if (len == 3) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2)]
+    else if (len == 4) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2), cdcSmallDigitAt(code, 3)]
+    else if (len == 5) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2), cdcSmallDigitAt(code, 3), cdcSmallDigitAt(code, 4)]
+    else if (len == 6) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2), cdcSmallDigitAt(code, 3), cdcSmallDigitAt(code, 4), cdcSmallDigitAt(code, 5)]
+    else if (len == 7) [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2), cdcSmallDigitAt(code, 3), cdcSmallDigitAt(code, 4), cdcSmallDigitAt(code, 5), cdcSmallDigitAt(code, 6)]
+    else [cdcSmallDigitAt(code, 0), cdcSmallDigitAt(code, 1), cdcSmallDigitAt(code, 2), cdcSmallDigitAt(code, 3), cdcSmallDigitAt(code, 4), cdcSmallDigitAt(code, 5), cdcSmallDigitAt(code, 6), cdcSmallDigitAt(code, 7)]
+
+  pure def cdcSmallForAllStringsLe8(sel: int): bool =
+    (0.to(8)).forall(len =>
+      (0.to(6560)).forall(code =>
+        (code < cdcSmallPow3(len)) implies cdcSmallCheckOnString(sel, cdcSmallStringOfLen(code, len))))
+
+  pure def cdcSmallInsertPrefixForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b => cdcSmallPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertResyncForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b => cdcSmallResyncOk(xs, k, b)))
+
+  pure def cdcSmallGearWindowOk(xs: List[int]): bool =
+    (xs.length() >= 6) implies
+      cdcSmallGearHashFrom(7, xs)
+        == cdcSmallGearHashFrom(0, cdcSmallDrop(xs, xs.length() - 6))
+      and cdcSmallGearHashFrom(0, xs)
+        == cdcSmallGearHashFrom(0, cdcSmallDrop(xs, xs.length() - 6))
+
+  pure def cdcSmallGearExpansionOk(xs: List[int]): bool =
+    cdcSmallGearHashFrom(0, xs) == cdcSmallGearExpansion(xs) % 64
+
+  pure def cdcSmallRoundtripOk(xs: List[int]): bool =
+    cdcSmallFlatten(cdcSmallChunks(xs)) == xs
+
+  pure def cdcSmallAllChunksLeMax(chunks: List[List[int]]): bool =
+    chunks.foldl(true, (acc, c) => acc and c.length() <= CdcSmallMax)
+
+  type CdcBoundsSmall = { ok: bool, prevSize: int, hasPrev: bool }
+
+  pure def cdcSmallNonFinalChunksBounded(chunks: List[List[int]]): bool =
+    val result = chunks.foldl({ ok: true, prevSize: 0, hasPrev: false },
+      (s, c) => if (s.hasPrev)
+        { ok: s.ok and CdcSmallMin <= s.prevSize and s.prevSize <= CdcSmallMax,
+          prevSize: c.length(), hasPrev: true }
+      else { ok: s.ok, prevSize: c.length(), hasPrev: true })
+    result.ok
+
+  pure def cdcSmallChunkLengthBoundsOk(xs: List[int]): bool =
+    cdcSmallAllChunksLeMax(cdcSmallChunks(xs))
+    and cdcSmallNonFinalChunksBounded(cdcSmallChunks(xs))
+
+  pure def cdcSmallInsertInMinZone(xs: List[int], k: int): bool =
+    cdcSmallInsertCurLength(xs, k) < CdcSmallMin
+
+  pure def cdcSmallInsertInStrictZone(xs: List[int], k: int): bool =
+    CdcSmallMin <= cdcSmallInsertCurLength(xs, k)
+    and cdcSmallInsertCurLength(xs, k) < CdcSmallAvg
+
+  pure def cdcSmallInsertInLooseZone(xs: List[int], k: int): bool =
+    CdcSmallAvg <= cdcSmallInsertCurLength(xs, k)
+    and cdcSmallInsertCurLength(xs, k) < CdcSmallMax
+
+  pure def cdcSmallInsertBeforeForcedMaxByte(xs: List[int], k: int): bool =
+    cdcSmallInsertCurLength(xs, k) + 1 == CdcSmallMax
+
+  pure def cdcSmallBoundaryPrefixOk(xs: List[int], k: int, b: int): bool =
+    cdcSmallAffectedStart(xs, k) == k
+    and cdcSmallChunksBefore(cdcSmallChunks(xs), k, 0)
+      == cdcSmallChunksBefore(cdcSmallChunks(cdcSmallInsertAt(xs, k, b)), k, 0)
+    and cdcSmallFlatten(cdcSmallChunksBefore(cdcSmallChunks(xs), k, 0))
+      == cdcSmallTake(xs, k)
+
+  pure def cdcSmallInsertAtForcedMaxBoundary(xs: List[int], k: int): bool =
+    val done = cdcSmallStateAfter(cdcSmallTake(xs, k)).done
+    if (cdcSmallInsertCurLength(xs, k) == 0 and done.length() > 0)
+      done.slice(done.length() - 1, done.length()).head().length() == CdcSmallMax
+    else false
+
+  pure def cdcSmallInsertInFinalTail(xs: List[int], k: int): bool =
+    cdcSmallStateAfter(xs).done
+      == cdcSmallStateAfter(cdcSmallTake(xs, cdcSmallAffectedStart(xs, k))).done
+    and xs.length() - cdcSmallAffectedStart(xs, k) > 0
+
+  pure def cdcSmallFinalTailOk(xs: List[int], k: int, b: int): bool =
+    cdcSmallPrefixOk(xs, k, b)
+    and cdcSmallChunksAfter(cdcSmallChunks(xs), cdcSmallAffectedStart(xs, k), 0).length() <= 1
+
+  pure def cdcSmallInsertInMinZoneForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertInMinZone(xs, k) implies cdcSmallPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertInStrictZoneForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertInStrictZone(xs, k) implies cdcSmallPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertInLooseZoneForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertInLooseZone(xs, k) implies cdcSmallPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertBeforeForcedMaxByteForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertBeforeForcedMaxByte(xs, k) implies cdcSmallPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertAtExistingBoundaryForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        (cdcSmallInsertCurLength(xs, k) == 0) implies cdcSmallBoundaryPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertAtForcedMaxBoundaryForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertAtForcedMaxBoundary(xs, k) implies cdcSmallBoundaryPrefixOk(xs, k, b)))
+
+  pure def cdcSmallInsertInFinalTailForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallInsertInFinalTail(xs, k) implies cdcSmallFinalTailOk(xs, k, b)))
+
+  pure def cdcSmallInsertInOddFinalTailForAllOk(xs: List[int]): bool =
+    (0.to(xs.length())).forall(k =>
+      CdcSmallAlphabet.forall(b =>
+        (cdcSmallInsertInFinalTail(xs, k)
+          and (xs.length() - cdcSmallAffectedStart(xs, k)) % 2 == 1)
+        implies cdcSmallFinalTailOk(xs, k, b)
+          and cdcSmallFlatten(cdcSmallChunksAfter(cdcSmallChunks(xs), cdcSmallAffectedStart(xs, k), 0)).length() % 2 == 1))
+
+  pure def cdcSmallInsertAtHeadForAllOk(xs: List[int]): bool =
+    CdcSmallAlphabet.forall(b =>
+      cdcSmallAffectedStart(xs, 0) == 0
+      and cdcSmallFlatten(cdcSmallChunks(cdcSmallInsertAt(xs, 0, b)))
+        == cdcSmallInsertAt(xs, 0, b))
+
+  pure def cdcSmallInsertAtEndForAllOk(xs: List[int]): bool =
+    CdcSmallAlphabet.forall(b =>
+      cdcSmallInsertAt(xs, xs.length(), b) == xs.concat([b])
+      and cdcSmallPrefixOk(xs, xs.length(), b)
+      and cdcSmallFlatten(cdcSmallChunks(cdcSmallInsertAt(xs, xs.length(), b)))
+        == cdcSmallInsertAt(xs, xs.length(), b))
+
+  pure def cdcSmallInsertBeyondEndForAllOk(xs: List[int]): bool =
+    CdcSmallAlphabet.forall(b =>
+      cdcSmallInsertAt(xs, xs.length() + 2, b) == xs.concat([b]))
+
+  pure def cdcSmallCheckOnString(sel: int, xs: List[int]): bool =
+    if (sel == 0) cdcSmallGearExpansionOk(xs)
+    else if (sel == 1) cdcSmallGearWindowOk(xs)
+    else if (sel == 2) cdcSmallRoundtripOk(xs)
+    else if (sel == 3) cdcSmallChunkLengthBoundsOk(xs)
+    else if (sel == 4) cdcSmallInsertPrefixForAllOk(xs)
+    else if (sel == 5) cdcSmallInsertResyncForAllOk(xs)
+    else if (sel == 6) cdcSmallInsertInMinZoneForAllOk(xs)
+    else if (sel == 7) cdcSmallInsertInStrictZoneForAllOk(xs)
+    else if (sel == 8) cdcSmallInsertInLooseZoneForAllOk(xs)
+    else if (sel == 9) cdcSmallInsertBeforeForcedMaxByteForAllOk(xs)
+    else if (sel == 10) cdcSmallInsertAtExistingBoundaryForAllOk(xs)
+    else if (sel == 11) cdcSmallInsertAtForcedMaxBoundaryForAllOk(xs)
+    else if (sel == 12) cdcSmallInsertInFinalTailForAllOk(xs)
+    else if (sel == 13) cdcSmallInsertInOddFinalTailForAllOk(xs)
+    else if (sel == 14) cdcSmallInsertAtHeadForAllOk(xs)
+    else if (sel == 15) cdcSmallInsertAtEndForAllOk(xs)
+    else cdcSmallInsertBeyondEndForAllOk(xs)
+
+  run cdcGearExpansionSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(0))
+
+  run cdcGearWindowSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(1))
+
+  run cdcRoundtripSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(2))
+
+  run cdcChunkLengthBoundsSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(3))
+
+  run cdcInsertPrefixLocalitySmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(4))
+
+  run cdcInsertResyncSuffixSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(5))
+
+  run cdcInsertInMinZoneSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(6))
+
+  run cdcInsertInStrictZoneSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(7))
+
+  run cdcInsertInLooseZoneSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(8))
+
+  run cdcInsertBeforeForcedMaxByteSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(9))
+
+  run cdcInsertAtExistingBoundarySmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(10))
+
+  run cdcInsertAtForcedMaxBoundarySmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(11))
+
+  run cdcInsertInFinalTailSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(12))
+
+  run cdcInsertInOddFinalTailSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(13))
+
+  run cdcInsertIntoEmptySmallExhaustiveTest =
+    init.expect(CdcSmallAlphabet.forall(b =>
+      cdcSmallChunks(cdcSmallInsertAt([], 0, b)) == [[b]]))
+
+  run cdcInsertIntoSingletonSmallExhaustiveTest =
+    init.expect(CdcSmallAlphabet.forall(x =>
+      CdcSmallAlphabet.forall(b =>
+        cdcSmallChunks([x]) == [[x]]
+        and cdcSmallPrefixOk([x], 0, b)
+        and cdcSmallPrefixOk([x], 1, b))))
+
+  run cdcInsertAtHeadSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(14))
+
+  run cdcInsertAtEndSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(15))
+
+  run cdcInsertBeyondEndSmallExhaustiveTest =
+    init.expect(cdcSmallForAllStringsLe8(16))
+
+  run cdcInsertNoResyncSmallConcreteTest =
+    init.expect(not(cdcSmallCommonCutExists([0, 0, 0, 0, 1, 0], 3, 1))
+      and cdcSmallAffectedStart([0, 0, 0, 0, 1, 0], 3) == 0
+      and cdcSmallChunks([0, 0, 0, 0, 1, 0]) == [[0, 0, 0, 0, 1], [0]]
+      and cdcSmallChunks(cdcSmallInsertAt([0, 0, 0, 0, 1, 0], 3, 1))
+        == [[0, 0, 0, 1], [0, 1, 0]]
+      and cdcSmallFlatten(cdcSmallChunks([0, 0, 0, 0, 1, 0]))
+        == [0, 0, 0, 0, 1, 0])
 }
