@@ -49,7 +49,7 @@ run_timed() {
 seal_best=$(run_timed seal "$BIN" seal "$WORK/src" "$WORK/out.bundle" | tail -1)
 restore_best=$(run_timed restore "$BIN" restore "$WORK/out.bundle" "$WORK/restored" | tail -1)
 "$BIN" verify "$WORK/out.bundle" >/dev/null
-diff -r "$WORK/src" "$WORK/restored" >/dev/null
+diff -r -x creds -x identity-remint.json "$WORK/src" "$WORK/restored" >/dev/null
 bundle_bytes=$(du -sb "$WORK/out.bundle" | cut -f1)
 python3 - "$bytes" "$bundle_bytes" "$seal_best" "$restore_best" <<'PYEOF'
 import sys

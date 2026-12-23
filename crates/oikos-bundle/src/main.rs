@@ -9,8 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use zstd_safe::seekable::FrameLog;
-use zstd_safe::{CCtx, CParameter, OutBuffer};
+use zstd_safe::{CCtx, CParameter};
 
 const DEFAULT_AVG_CHUNK: i64 = 64 * 1024;
 const DEFAULT_ZSTD_LEVEL: i64 = 3;
@@ -483,35 +482,33 @@ fn write_seekable_pack(path: &Path, frames: &[(Vec<u8>, usize)]) -> Res<()> {
     for (frame, _) in frames {
         file.write_all(frame)?;
     }
-    let mut log = FrameLog::create(false);
+    let num_frames =
+        u32::try_from(frames.len()).map_err(|_| berr("frame 數超過 seek table 上限"))?;
+    let body_len = frames
+        .len()
+        .checked_mul(8)
+        .ok_or_else(|| berr("frame 數超過 seek table 上限"))?;
+    let table_payload_len = body_len
+        .checked_add(9)
+        .ok_or_else(|| berr("frame 數超過 seek table 上限"))?;
+    let table_payload_size =
+        u32::try_from(table_payload_len).map_err(|_| berr("seek table 超出檔案範圍"))?;
+    let cap = table_payload_len
+        .checked_add(8)
+        .ok_or_else(|| berr("frame 數超過 seek table 上限"))?;
+    let mut table = Vec::<u8>::with_capacity(cap);
+    table.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
+    table.extend_from_slice(&table_payload_size.to_le_bytes());
     for (frame, raw_len) in frames {
         let csize =
             u32::try_from(frame.len()).map_err(|_| berr("frame 長度超過 seek table 上限"))?;
         let dsize = u32::try_from(*raw_len).map_err(|_| berr("chunk 長度超過 seek table 上限"))?;
-        log.log_frame(csize, dsize, None).map_err(zerr)?;
+        table.extend_from_slice(&csize.to_le_bytes());
+        table.extend_from_slice(&dsize.to_le_bytes());
     }
-    let cap = 17usize
-        .checked_add(
-            frames
-                .len()
-                .checked_mul(8)
-                .ok_or_else(|| berr("frame 數超過 seek table 上限"))?,
-        )
-        .ok_or_else(|| berr("frame 數超過 seek table 上限"))?;
-    let mut table = Vec::<u8>::with_capacity(cap);
-    let mut written = 0usize;
-    loop {
-        let mut output = OutBuffer::around_pos(&mut table, written);
-        let remaining = log.write_seek_table(&mut output).map_err(zerr)?;
-        written = output.pos();
-        if remaining == 0 {
-            break;
-        }
-        if written == 0 {
-            return Err(berr("seek table 寫入失敗"));
-        }
-    }
-    table.truncate(written);
+    table.extend_from_slice(&num_frames.to_le_bytes());
+    table.push(0);
+    table.extend_from_slice(&SEEKABLE_MAGIC.to_le_bytes());
     file.write_all(&table)?;
     file.flush()?;
     Ok(())
