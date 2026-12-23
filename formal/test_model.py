@@ -1,23 +1,3 @@
-"""migration.qnt 不變量的可執行證據測試（unittest）。
-
-每條不變量（qnt invariant 1-9）至少一個正例（守規路徑通過並保持不變量）
-與一個反例（違反時 resume 守衛 / check_invariants 斷言 / require_capability
-必須擋下）。UNDECIDED 兩軸各走一側，並額外跑四種組合。
-
-真謂詞三例（TruePredicateTests）：refs 不等→verify 失敗→resume 被擋、
-明文憑證值→描述符驗證拒絕、Mint 時機錯誤（非 Collected）被擋。
-
-版控路徑註明：本檔於 2026-12-22 自 docs-local/formal/test_model.py 移入 formal/
-（docs-local 為 .gitignore 忽略目錄，不進版控）；docs-local 副本已刪除，此處為準。
-
-依賴分層：core 純測試（Invariant*/Undecided*/Crypto*/Explicit*/TruePredicate*/
-GuestImportHelper）只用 stdlib；bundle 整合測試（Bundle*）需要第三方
-blake3/zstandard（pkgs/oikos-bundle.nix 內嵌源碼的 imports），缺依賴時以
-skipUnless 明確 skip（unittest 輸出標示 skipped 數），整套 discover 在無依賴
-系統 python3 下亦全綠；CI/本地以 nix 釘版環境提供依賴全跑（指令見下方
-bundle 段註解與 pkgs/oikos-bundle.nix 的 passthru.pythonEnv）。
-"""
-
 import unittest
 
 from model import (
@@ -38,7 +18,6 @@ from model import (
 PAYLOAD = b"payload-bytes-for-migration"
 CREDENTIAL = b"secret-credential-value"
 
-# Verify 真謂詞的兩側輸入：相等才通過，不相等由模型內部比較導出（無自由布林）。
 MATCHING_REFS = frozenset({"ref-a"})
 MISMATCHED_REFS = frozenset({"ref-b"})
 DRV_PATH = "/nix/store/aaa-oikos-home"
@@ -97,7 +76,7 @@ class Invariant1ResumeOnlyAfterVerify(unittest.TestCase):
 
     def test_negative_tampered_resumed_without_verify_fails_invariant(self):
         machine = drive_to_restored(True, True)
-        machine.phase = "Resumed"  # verified 仍為 False，直接竄改狀態
+        machine.phase = "Resumed"
         with self.assertRaises(AssertionError):
             machine.check_invariants()
 
@@ -148,7 +127,7 @@ class Invariant2NoPlaintextCredentialInDescriptor(unittest.TestCase):
 
 class Invariant3EpochRotationInvalidatesOldCapabilities(unittest.TestCase):
     def test_positive_current_epoch_capability_validates(self):
-        machine = collected_machine()  # Mint 只許在 Collected 相位
+        machine = collected_machine()
         cap = machine.mint_capability("cap-a")
         self.assertEqual(cap.epoch, machine.current_epoch)
         self.assertTrue(machine.validate_capability(cap))
@@ -178,8 +157,7 @@ class Invariant3EpochRotationInvalidatesOldCapabilities(unittest.TestCase):
         machine.rotate_epoch()
         self.assertIn("cap-a", machine.revoked_cap_ids)
         with self.assertRaises(InvalidTransitionError):
-            machine.mint_capability("cap-a")  # 撤銷清單中的 capId 永不重用
-        # 未撤銷的新 capId 在 Collected 相位仍可簽發（epoch 已遞增）
+            machine.mint_capability("cap-a")
         fresh = machine.mint_capability("cap-b")
         self.assertEqual(fresh.epoch, machine.current_epoch)
         self.assertTrue(machine.validate_capability(fresh))
@@ -193,7 +171,7 @@ class Invariant4ClassBFailureIsExplicit(unittest.TestCase):
         self.assertEqual(machine.phase, "Failed")
         self.assertTrue(machine.class_b_failed)
         self.assertFalse(machine.verified)
-        machine.check_invariants()  # 明確失敗狀態本身滿足不變量 4、5
+        machine.check_invariants()
 
     def test_positive_class_b_pass_is_not_failed(self):
         machine = drive_to_verified(True, True)
@@ -203,7 +181,7 @@ class Invariant4ClassBFailureIsExplicit(unittest.TestCase):
     def test_negative_failure_state_tampered_back_to_restored_fails_invariant(self):
         machine = drive_to_restored(True, True)
         verify_refs_mismatch(machine)
-        machine.phase = "Restored"  # class_b_failed 仍鎖存，偽裝成未失敗
+        machine.phase = "Restored"
         with self.assertRaises(AssertionError):
             machine.check_invariants()
 
@@ -231,7 +209,7 @@ class Invariant5FailedPhaseOnlyFromClassB(unittest.TestCase):
 
     def test_negative_failed_without_class_b_failure_fails_invariant(self):
         machine = MigrationMachine()
-        machine.phase = "Failed"  # class_b_failed 為 False，違反不變量 5
+        machine.phase = "Failed"
         with self.assertRaises(AssertionError):
             machine.check_invariants()
 
@@ -251,7 +229,6 @@ class Invariant6DescriptorStableAfterSeal(unittest.TestCase):
 
     def test_negative_mutated_descriptor_blocks_next_transition(self):
         machine = drive_to_restored(True, True)
-        # drive_to_restored 已 transport；改在 Transported 後下一個動作 restore 前竄改
         machine.descriptor_fields.add("extra_field")
         with self.assertRaises(AssertionError):
             machine.check_invariants()
@@ -280,7 +257,7 @@ class Invariant7ResumeRequiresUsableCredential(unittest.TestCase):
         self.assertEqual(machine.phase, "Resumed")
 
     def test_negative_pending_verified_but_unresolved_resume_blocked(self):
-        machine = drive_to_verified(False, True)  # pending，未重認證
+        machine = drive_to_verified(False, True)
         self.assertEqual(machine.phase, "Verified")
         self.assertFalse(machine.credential_resolved)
         with self.assertRaises(InvalidTransitionError):
@@ -289,7 +266,7 @@ class Invariant7ResumeRequiresUsableCredential(unittest.TestCase):
 
     def test_negative_tampered_resumed_without_resolved_credential_fails_invariant(self):
         machine = drive_to_verified(False, True)
-        machine.phase = "Resumed"  # verified 為真但 credential_resolved 為假
+        machine.phase = "Resumed"
         with self.assertRaises(AssertionError):
             machine.check_invariants()
 
@@ -302,7 +279,6 @@ class UndecidedAxes(unittest.TestCase):
         self.assertIn("credential_ciphertext_ref", machine.descriptor_fields)
         self.assertTrue(machine.credential_resolved)
         self.assertEqual(machine.credential_usable, CREDENTIAL)
-        # 機器上只留密文，不留明文憑證來源
         self.assertIsNotNone(machine._credential_ciphertext)
         self.assertNotEqual(machine._credential_ciphertext, CREDENTIAL)
 
@@ -325,10 +301,10 @@ class UndecidedAxes(unittest.TestCase):
         self.assertTrue(machine.undecided_ciphertext_only)
         self.assertIn("payload_ciphertext", machine.descriptor_fields)
         self.assertNotEqual(machine._payload_stored, PAYLOAD)
-        self.assertIsNone(machine._source_payload)  # 封存後不保留明文來源
+        self.assertIsNone(machine._source_payload)
         machine.transport()
         machine.restore()
-        self.assertEqual(machine.restored_payload, PAYLOAD)  # 佔位解密還原
+        self.assertEqual(machine.restored_payload, PAYLOAD)
 
     def test_undecided2_plaintext_copy_side(self):
         machine = MigrationMachine()
@@ -345,7 +321,6 @@ class UndecidedAxes(unittest.TestCase):
         for cwb in (True, False):
             for co in (True, False):
                 with self.subTest(credentials_with_bundle=cwb, ciphertext_only=co):
-                    # pending 側在 verify 後補重認證（qnt 第二條見證路徑）
                     machine = drive_to_verified(
                         cwb, co, reauthenticate=not cwb
                     )
@@ -401,15 +376,14 @@ class ExplicitParametersAndOrdering(unittest.TestCase):
             machine.collect(1, payload=PAYLOAD, credentials=CREDENTIAL)
         machine.collect(True, payload=PAYLOAD, credentials=CREDENTIAL)
         with self.assertRaises(TypeError):
-            machine.seal("yes")  # type: ignore[arg-type]
+            machine.seal("yes")
         machine.seal(True)
         machine.transport()
         machine.restore()
         with self.assertRaises(TypeError):
-            # verify 已無布林參數：單一字串也不是 refs 集合
-            machine.verify("ref-a", MATCHING_REFS, DRV_PATH, DRV_PATH)  # type: ignore[arg-type]
+            machine.verify("ref-a", MATCHING_REFS, DRV_PATH, DRV_PATH)
         with self.assertRaises(TypeError):
-            machine.verify(MATCHING_REFS, MATCHING_REFS, 1, DRV_PATH)  # type: ignore[arg-type]
+            machine.verify(MATCHING_REFS, MATCHING_REFS, 1, DRV_PATH)
 
     def test_out_of_order_actions_blocked(self):
         machine = MigrationMachine()
@@ -422,10 +396,8 @@ class ExplicitParametersAndOrdering(unittest.TestCase):
 
 
 class TruePredicateTests(unittest.TestCase):
-    """真謂詞三例：verify 由相等計算、描述符值域檢查、Mint 相位守衛。"""
 
     def test_refs_mismatch_verify_fails_and_resume_blocked(self):
-        # 例一：兩側 refs 不等 → verify 內部計算為失敗 → 明確 Failed 且 resume 被擋
         machine = drive_to_restored(True, True)
         phase = machine.verify(
             MATCHING_REFS, MISMATCHED_REFS, DRV_PATH, DRV_PATH
@@ -439,7 +411,6 @@ class TruePredicateTests(unittest.TestCase):
             machine.resume()
         self.assertNotEqual(machine.phase, "Resumed")
 
-        # drvPath 不等對稱地失敗（相等式另一側），refs 相等亦不放行
         machine = drive_to_restored(True, True)
         phase = machine.verify(
             MATCHING_REFS, MATCHING_REFS, DRV_PATH, OTHER_DRV_PATH
@@ -449,14 +420,12 @@ class TruePredicateTests(unittest.TestCase):
         with self.assertRaises(InvalidTransitionError):
             machine.resume()
 
-        # 兩側皆相等才通過（對照正例由相等計算導出，非外給布林）
         machine = drive_to_restored(True, True)
         self.assertEqual(verify_pass(machine), "Verified")
         self.assertTrue(machine.verified)
         self.assertEqual(machine.expected_drv_path, machine.actual_drv_path)
 
     def test_plaintext_credential_value_rejected_by_descriptor_validation(self):
-        # 例二：明文憑證值（即使欄位名合法）→ validate_descriptor 拒絕
         for bad_value in sorted(PLAINTEXT_CREDENTIAL_VALUES):
             with self.subTest(bad_value=bad_value):
                 with self.assertRaises(InvariantViolation):
@@ -466,12 +435,10 @@ class TruePredicateTests(unittest.TestCase):
                             "credential_ciphertext_ref": bad_value,
                         }
                     )
-        # 明文憑證欄位名（即使值合法）亦拒絕；值不在欄位值域內亦拒絕
         with self.assertRaises(InvariantViolation):
             validate_descriptor({"token_plaintext": "ref:cipher-1"})
         with self.assertRaises(InvariantViolation):
             validate_descriptor({"credential_ciphertext_ref": "not-a-cipher-ref"})
-        # 合法內容通過，且由 descriptor_values_for 組裝的四種組合皆通過
         self.assertEqual(
             validate_descriptor({"credential_ciphertext_ref": "ref:cipher-1"}),
             {"credential_ciphertext_ref": "ref:cipher-1"},
@@ -481,7 +448,6 @@ class TruePredicateTests(unittest.TestCase):
                 with self.subTest(credential_mode=cwb_mode, ciphertext_only=co):
                     values = descriptor_values_for(cwb_mode, co)
                     self.assertEqual(validate_descriptor(values), values)
-        # 竄改已封存描述符的值為明文憑證值，下一個動作入口即被擋下
         machine = MigrationMachine()
         machine.collect(True, payload=PAYLOAD, credentials=CREDENTIAL)
         machine.seal(True)
@@ -493,28 +459,22 @@ class TruePredicateTests(unittest.TestCase):
         self.assertEqual(machine.phase, "Sealed")
 
     def test_mint_at_wrong_phase_is_blocked(self):
-        # 例三：Mint 時機錯誤被擋——collect 前與 seal 後皆不可，Collected 才可
         idle = MigrationMachine()
         with self.assertRaises(InvalidTransitionError):
             idle.mint_capability("cap-a")
 
         machine = collected_machine()
-        cap = machine.mint_capability("cap-a")  # collect 後、seal 前：允許
+        cap = machine.mint_capability("cap-a")
         self.assertTrue(machine.validate_capability(cap))
         machine.seal(True)
         with self.assertRaises(InvalidTransitionError):
-            machine.mint_capability("cap-b")  # seal 後：時機錯誤，被擋
+            machine.mint_capability("cap-b")
         machine.transport()
         machine.restore()
         with self.assertRaises(InvalidTransitionError):
-            machine.mint_capability("cap-b")  # Restored 後：同樣被擋
+            machine.mint_capability("cap-b")
 
 
-# === guest 匯入 helper 整合測試（core，僅 stdlib）===
-# 被測源碼位於 pkgs/oikos-run-task.nix 的 OIKOS_IMPORT_HELPER 標記間
-# （launcher 在 host 側以 O_NOFOLLOW 匯入 guest 寫回檔案）；本段於執行期
-# 抽取並以 exec 載入。證據對應安全修復 1/3：symlink 指向假敏感檔時拒絕
-# 且不複製內容；regular 輸出超 byte 上界時截斷。
 import contextlib as _contextlib
 import io as _io
 import tempfile as _tempfile
@@ -609,11 +569,237 @@ class GuestImportHelperTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(out.strip(), "0")
 
+    def test_state_mode_symlink_refused_and_secret_not_copied(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            secret = base / "fake-secret.txt"
+            secret.write_text("FAKE-SECRET-DO-NOT-LEAK\n", encoding="utf-8")
+            link = base / ".oikos-state.json"
+            os.symlink(secret, link)
+            dst = base / "imported-state.json"
+            code, out, _err = self._run_helper(
+                ["oikos-import", "state", str(link), str(dst), "65536"]
+            )
+            self.assertEqual(code, 73)
+            self.assertEqual(out.strip(), "")
+            self.assertFalse(dst.exists())
 
-# === bundle 整合測試（pkgs/oikos-bundle.nix 內嵌 Python 源碼；需 blake3/zstandard）===
-# 實作源碼位於 pkgs/oikos-bundle.nix 的 OIKOS_BUNDLE_SOURCE 標記間
-# （圍欄允許檔集內之實作落點）；本段在執行期抽取並以 exec 載入，
-# 與 migration.qnt 不變量的對應見各測試方法名與回報對照表。
+    def test_state_mode_copy_bounded_like_output(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            src = base / ".oikos-state.json"
+            src.write_bytes(b"S" * 200)
+            dst = base / "imported-state.json"
+            code, out, _err = self._run_helper(
+                ["oikos-import", "state", str(src), str(dst), "64"]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(out.strip(), "true")
+            self.assertEqual(dst.read_bytes(), b"S" * 64)
+
+
+import json as _guest_json
+import os
+import shutil as _guest_shutil
+import subprocess as _guest_subprocess
+
+_GUEST_COREUTILS_DIR = (
+    os.path.dirname(_guest_shutil.which("timeout") or "/usr/bin/timeout")
+)
+_GUEST_DEPS_OK = (
+    _guest_shutil.which("jq") is not None
+    and _guest_shutil.which("timeout") is not None
+    and _guest_shutil.which("env") is not None
+)
+_GUEST_SKIP_REASON = (
+    "缺少 jq/timeout/env：guest 腳本測試需系統 jq 與 coreutils，"
+    "以有 jq 的環境執行（CI ubuntu runner 預裝 jq）"
+)
+
+
+def _load_guest_script():
+    nix_path = _Path(__file__).resolve().parent.parent / "shared" / "task-guest.nix"
+    text = nix_path.read_text(encoding="utf-8")
+    start = text.index("# OIKOS_GUEST_SCRIPT_START")
+    end = text.index("# OIKOS_GUEST_SCRIPT_END")
+    segment = text[start:end]
+    segment = segment.split("\n", 1)[1]
+    segment = segment.replace("''${", "${")
+    segment = segment.replace("${pkgs.jq}/bin/jq", "jq")
+    segment = segment.replace("${pkgs.coreutils}/bin", _GUEST_COREUTILS_DIR)
+    segment = segment.replace("${pkgs.util-linux}/bin/runuser", "runuser")
+    segment = segment.replace("${toString maxOutputBytes}", "10485760")
+    segment = segment.replace('"$runuser_bin" -u task -- ', "")
+    assert "${pkgs" not in segment and "${toString" not in segment, (
+        "guest 腳本出現未登錄的 nix 插值，測試載入器需同步更新"
+    )
+    assert "runuser -u" not in segment, "guest 腳本的 runuser 呼叫未剝除"
+    return segment
+
+
+@unittest.skipUnless(_GUEST_DEPS_OK, _GUEST_SKIP_REASON)
+class GuestScriptStateStepsTests(unittest.TestCase):
+    def _run_guest(self, workspace, outdir, spec, state=None, expected_rc=0):
+        (workspace / "runtime-spec.json").write_text(
+            _guest_json.dumps(spec), encoding="utf-8"
+        )
+        if state is not None:
+            (workspace / ".oikos-state.json").write_text(
+                _guest_json.dumps(state), encoding="utf-8"
+            )
+        script_path = workspace.parent / "guest-script.sh"
+        script_path.write_text(_load_guest_script(), encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "OIKOS_SPEC_PATH": str(workspace / "runtime-spec.json"),
+            "OIKOS_WORKSPACE_ROOT": str(workspace),
+            "OIKOS_OUT_ROOT": str(outdir),
+        }
+        proc = _guest_subprocess.run(
+            ["/bin/sh", str(script_path)],
+            cwd=str(workspace),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, expected_rc, proc.stderr)
+        return proc
+
+    def _spec(self, **kw):
+        spec = {
+            "task_id": "example",
+            "run_id": "run-1",
+            "timeout_seconds": 10,
+            "vcpu": 1,
+            "mem_mib": 128,
+            "command": "echo legacy-ok",
+            "workspace": "/workspace",
+            "account": "default",
+        }
+        spec.update(kw)
+        return spec
+
+    def _read_state(self, workspace):
+        return _guest_json.loads(
+            (workspace / ".oikos-state.json").read_text(encoding="utf-8")
+        )
+
+    def _status(self, outdir):
+        return (outdir / ".oikos-status").read_text(encoding="utf-8").strip()
+
+    def _out_lines(self, outdir):
+        return (outdir / ".oikos-output.log").read_text(encoding="utf-8").splitlines()
+
+    def test_legacy_command_state_running_then_done(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            spec = self._spec(
+                command="cp .oikos-state.json at-start.json; echo legacy-ok"
+            )
+            self._run_guest(ws, out, spec)
+            at_start = _guest_json.loads(
+                (ws / "at-start.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(at_start["phase"], "running")
+            self.assertEqual(at_start["run_id"], "run-1")
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "done")
+            self.assertEqual(state["steps_done"], [])
+            self.assertEqual(state["steps_total"], 0)
+            self.assertEqual(self._status(out), "0")
+            self.assertEqual(self._out_lines(out), ["legacy-ok"])
+
+    def test_steps_pause_then_resume_runs_only_remaining(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            steps = [
+                "cp .oikos-state.json at-start.json; echo step-1",
+                "echo step-2",
+                "echo step-3",
+                "echo step-4",
+                "echo step-5",
+            ]
+            paused_spec = self._spec(steps=steps, pause_after_step=2)
+            self._run_guest(ws, out, paused_spec)
+            at_start = _guest_json.loads(
+                (ws / "at-start.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(at_start["phase"], "running")
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "paused")
+            self.assertEqual(state["steps_done"], [0, 1])
+            self.assertEqual(state["last_completed_step"], 1)
+            self.assertEqual(self._status(out), "86")
+            self.assertEqual(self._out_lines(out), ["step-1", "step-2"])
+            resume_spec = self._spec(run_id="run-2", steps=steps)
+            self._run_guest(ws, out, resume_spec)
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "done")
+            self.assertEqual(state["run_id"], "run-2")
+            self.assertEqual(state["resumed_from_run_id"], "run-1")
+            self.assertEqual(state["steps_done"], [0, 1, 2, 3, 4])
+            self.assertEqual(state["last_completed_step"], 4)
+            self.assertEqual(self._status(out), "0")
+            self.assertEqual(self._out_lines(out), ["step-3", "step-4", "step-5"])
+
+    def test_pause_after_zero_pauses_before_any_step(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            spec = self._spec(
+                steps=["echo step-1", "echo step-2"], pause_after_step=0
+            )
+            self._run_guest(ws, out, spec)
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "paused")
+            self.assertEqual(state["steps_done"], [])
+            self.assertEqual(self._status(out), "86")
+            self.assertEqual(self._out_lines(out), [])
+
+    def test_completed_steps_rerun_is_noop(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            steps = ["echo step-1", "echo step-2"]
+            self._run_guest(ws, out, self._spec(steps=steps))
+            self._run_guest(ws, out, self._spec(run_id="run-2", steps=steps))
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "done")
+            self.assertEqual(state["steps_done"], [0, 1])
+            self.assertEqual(state["resumed_from_run_id"], "run-1")
+            self.assertEqual(self._out_lines(out), [])
+
+    def test_legacy_resume_reruns_whole_command(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            self._run_guest(ws, out, self._spec())
+            self._run_guest(ws, out, self._spec(run_id="run-2"))
+            state = self._read_state(ws)
+            self.assertEqual(state["phase"], "done")
+            self.assertEqual(state["resumed_from_run_id"], "run-1")
+            self.assertEqual(self._out_lines(out), ["legacy-ok"])
+
+    def test_invalid_steps_spec_fails_65(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            proc = self._run_guest(
+                ws, out, self._spec(steps="not-an-array"), expected_rc=65
+            )
+            self.assertIn("steps", proc.stderr)
+            self.assertEqual(self._status(out), "65")
+
+
 import json as _json
 import random as _random
 import shutil as _shutil
@@ -630,24 +816,15 @@ def _load_bundle_module():
     end = text.index("# OIKOS_BUNDLE_SOURCE_END")
     line_start = text.rfind("\n", 0, start) + 1
     source = _textwrap.dedent(text[line_start:end])
-    # 標記行本身與首行 shebang 一併略過（dedent 後首行為標記註解，無害）。
     module = _types.ModuleType("oikos_bundle_under_test")
     module.__file__ = str(nix_path)
     exec(compile(source, str(nix_path), "exec"), module.__dict__)
     return module
 
 
-# 依賴守衛：bundle 源碼在載入期 import blake3/zstandard。無依賴環境不得在
-# 模組載入期崩潰拖垮全部 core 測試——先探測依賴，缺失時 bundle=None 且
-# Bundle* 類別以 skipUnless 明確 skip（輸出標示 skipped 數）。
-# nix 釘版齊依賴環境（CI formal 步驟與本地驗證）：
-#   PY_ENV="$(nix-build --no-out-link -E '(import ./default.nix {}).bundle.passthru.pythonEnv')"
-#   "$PY_ENV/bin/python3" -m unittest discover -s formal -v
-# （屬性名已查證：python3Packages.blake3 1.0.8 與 python3Packages.zstandard
-# 0.25.0；python3Packages.zstd 是另一套件，import 名為 zstd 非 zstandard，勿用。）
 try:
-    import blake3 as _blake3_probe  # noqa: F401
-    import zstandard as _zstandard_probe  # noqa: F401
+    import blake3 as _blake3_probe
+    import zstandard as _zstandard_probe
 
     _HAS_BUNDLE_DEPS = True
 except ImportError:
@@ -690,7 +867,7 @@ class BundleRoundtripTests(unittest.TestCase):
                     )
             manifest = bundle.seal(src, bundle_dir, version_refs=["ref-a"])
             self.assertEqual(manifest["stats"]["file_count"], len(expected))
-            _shutil.rmtree(src)  # 清空來源，證明還原不依賴原樹存活
+            _shutil.rmtree(src)
             bundle.restore(
                 bundle_dir, dest, expected_version_refs=["ref-a"], workers=2
             )
@@ -729,7 +906,6 @@ class BundleRoundtripTests(unittest.TestCase):
             self.assertEqual(manifest["algo"]["cdc"], "gear-nc")
             self.assertEqual(manifest["algo"]["compression"], "zstd-seekable")
             self.assertEqual(manifest["crypto"]["mode"], "plaintext")
-            # 不變量 2 對應：manifest 不得含明文憑證欄位名或值域值。
             self.assertFalse(set(manifest) & PLAINTEXT_CREDENTIAL_FIELDS)
             self.assertFalse(
                 set(manifest["crypto"]) & PLAINTEXT_CREDENTIAL_FIELDS
@@ -737,12 +913,11 @@ class BundleRoundtripTests(unittest.TestCase):
             blob = _json.dumps(manifest, ensure_ascii=False)
             for bad in PLAINTEXT_CREDENTIAL_VALUES:
                 self.assertNotIn(bad, blob)
-            # manifest 只含 chunk 雜湊清單：files 的 chunk 欄只含雜湊字串。
             for entry in manifest["files"]:
                 if entry["type"] == "file":
                     for digest in entry["chunks"]:
                         self.assertEqual(len(digest), 64)
-                        int(digest, 16)  # 必須為 hex
+                        int(digest, 16)
 
     def test_seekable_pack_any_frame_decompresses_independently(self):
         with _tempfile.TemporaryDirectory() as td:
@@ -776,7 +951,6 @@ class BundleCdcTests(unittest.TestCase):
         self.assertGreater(len(first), 8)
         tail = set(second[1:])
         shared = len(tail & set(first))
-        # CDC 性質：頭部插入 1 byte 後，重新同步後的後續 chunk 雜湊多數不變。
         self.assertGreater(shared / max(1, len(tail)), 0.8)
         self.assertLessEqual(abs(len(first) - len(second)), 3)
 
@@ -809,7 +983,6 @@ class BundleVerifyTests(unittest.TestCase):
         return bundle_dir, manifest
 
     def test_verify_refs_mismatch_rejected_and_restore_writes_nothing(self):
-        # 不變量 8 對應：verified 只能由相等式導出，refs 不等即拒絕。
         with _tempfile.TemporaryDirectory() as td:
             bundle_dir, _manifest = self._sealed(_Path(td))
             with self.assertRaises(bundle.VerifyError):
@@ -852,7 +1025,6 @@ class BundleVerifyTests(unittest.TestCase):
 @unittest.skipUnless(_HAS_BUNDLE_DEPS, _BUNDLE_SKIP_REASON)
 class BundleCryptoInterfaceTests(unittest.TestCase):
     def test_ciphertext_branch_refuses_instead_of_faking_mlkem(self):
-        # UNDECIDED-2 密文分支：只留介面，明確拒絕，不假裝實作。
         with _tempfile.TemporaryDirectory() as td:
             base = _Path(td)
             src = base / "src"
@@ -871,7 +1043,7 @@ class BundleCryptoInterfaceTests(unittest.TestCase):
                 )
             with self.assertRaises(TypeError):
                 bundle.seal(
-                    src, base / "b3", version_refs=["ref-a"], ciphertext_only="yes"  # type: ignore[arg-type]
+                    src, base / "b3", version_refs=["ref-a"], ciphertext_only="yes"
                 )
 
 
