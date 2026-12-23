@@ -795,12 +795,355 @@ struct RestoreArgsFull {
     dest: String,
     expected_version_refs: Option<Vec<String>>,
     expected_drv_path: Option<String>,
-    workers: i64,
+    workers: Option<i64>,
     local_pack_dir: Option<String>,
 }
 
+fn resolve_restore_workers(workers: Option<i64>) -> Res<usize> {
+    match workers {
+        Some(n) => check_workers(n),
+        None => Ok(std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .max(1)),
+    }
+}
+
+fn make_staging_dir(dest: &Path) -> Res<PathBuf> {
+    let parent = match dest.parent() {
+        Some(p) => p.to_path_buf(),
+        None => return Err(berr("還原目標缺少父目錄")),
+    };
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dest".to_string());
+    let pid = std::process::id();
+    for attempt in 0..1000 {
+        let candidate = parent.join(format!(".{}-staging-{}-{}", name, pid, attempt));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(AppError::from(e)),
+        }
+    }
+    Err(berr("暫存目錄名稱衝突"))
+}
+
+struct FrameTask {
+    digest: String,
+    local: bool,
+    entry: (u64, u32, u32),
+    size: usize,
+}
+
+fn load_and_decompress(
+    task: &FrameTask,
+    pack_file: &File,
+    local_file: Option<&File>,
+) -> Res<Vec<u8>> {
+    let source = if task.local {
+        match local_file {
+            Some(f) => f,
+            None => return Err(berr("本地 pack 未開啟")),
+        }
+    } else {
+        pack_file
+    };
+    let frame = read_frame(source, task.entry)?;
+    decompress_verify(&task.digest, &frame, task.size)
+}
+
+fn restore_one_file(
+    entry: &FileEntryOut,
+    root: &Path,
+    chunk_map: &HashMap<String, ChunkInfo>,
+    pack_file: &File,
+    pack_entries: &[(u64, u32, u32)],
+    local_file: Option<&File>,
+    local_entries: &[(u64, u32, u32)],
+    local_map: &HashMap<String, usize>,
+    pool: Option<&rayon::ThreadPool>,
+    parallel_chunks: bool,
+) -> Res<()> {
+    let target = root.join(&entry.path);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let chunk_hashes = entry.chunks.clone().unwrap_or_default();
+    let mut tasks: Vec<FrameTask> = Vec::with_capacity(chunk_hashes.len());
+    for digest in &chunk_hashes {
+        let cinfo = chunk_map
+            .get(digest)
+            .ok_or_else(|| berr(format!("manifest 引用未知 chunk：{}", short_hash(digest))))?;
+        if let (Some(idx), Some(_)) = (local_map.get(digest), local_file) {
+            let le = local_entries
+                .get(*idx)
+                .ok_or_else(|| berr("frame_index 超出範圍"))?;
+            tasks.push(FrameTask {
+                digest: digest.clone(),
+                local: true,
+                entry: *le,
+                size: cinfo.size,
+            });
+        } else {
+            let pe = pack_entries
+                .get(cinfo.frame_index)
+                .ok_or_else(|| berr("frame_index 超出範圍"))?;
+            tasks.push(FrameTask {
+                digest: digest.clone(),
+                local: false,
+                entry: *pe,
+                size: cinfo.size,
+            });
+        }
+    }
+    let file_size = entry.size.unwrap_or(0);
+    let use_parallel = parallel_chunks && file_size >= THREAD_MIN_BYTES && tasks.len() > 1;
+    let results: Vec<Res<Vec<u8>>> = if use_parallel {
+        match pool {
+            Some(p) => p.install(|| {
+                tasks
+                    .par_iter()
+                    .map(|t| load_and_decompress(t, pack_file, local_file))
+                    .collect()
+            }),
+            None => tasks
+                .iter()
+                .map(|t| load_and_decompress(t, pack_file, local_file))
+                .collect(),
+        }
+    } else {
+        tasks
+            .iter()
+            .map(|t| load_and_decompress(t, pack_file, local_file))
+            .collect()
+    };
+    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(results.len());
+    for r in results {
+        parts.push(r?);
+    }
+    let mut total: u64 = 0;
+    for part in &parts {
+        total += part.len() as u64;
+    }
+    match entry.size {
+        Some(s) if s == total => {}
+        _ => return Err(AppError::Integrity(format!("檔案長度不符：{}", entry.path))),
+    }
+    let mut hasher = blake3::Hasher::new();
+    for part in &parts {
+        hasher.update(part);
+    }
+    let digest = hasher.finalize().to_string();
+    if entry.blake3.as_deref() != Some(digest.as_str()) {
+        return Err(AppError::Integrity(format!(
+            "檔案 BLAKE3 不符：{}",
+            entry.path
+        )));
+    }
+    {
+        let mut out = File::create(&target)?;
+        for part in &parts {
+            out.write_all(part)?;
+        }
+        out.flush()?;
+    }
+    let mode = entry.mode.unwrap_or(0o644);
+    fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+fn restore_into_staging(
+    manifest: &Manifest,
+    root: &Path,
+    chunk_map: &HashMap<String, ChunkInfo>,
+    pack_file: &File,
+    pack_entries: &[(u64, u32, u32)],
+    local_file: Option<&File>,
+    local_entries: &[(u64, u32, u32)],
+    local_map: &HashMap<String, usize>,
+    workers: usize,
+) -> Res<()> {
+    for entry in &manifest.files {
+        if entry.entry_type == "dir" {
+            fs::create_dir_all(root.join(&entry.path))?;
+        }
+    }
+    let file_entries: Vec<&FileEntryOut> = manifest
+        .files
+        .iter()
+        .filter(|e| e.entry_type == "file")
+        .collect();
+    let largest = file_entries.iter().filter_map(|e| e.size).max().unwrap_or(0);
+    let file_parallel = workers > 1 && file_entries.len() >= workers && largest <= 64 * 1024 * 1024;
+    let any_chunk_parallel = workers > 1
+        && file_entries.iter().any(|e| {
+            e.size.unwrap_or(0) >= THREAD_MIN_BYTES
+                && e.chunks.as_ref().map(|c| c.len() > 1).unwrap_or(false)
+        });
+    let pool = if workers > 1 && (file_parallel || any_chunk_parallel) {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .map_err(|e| berr(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    if file_parallel {
+        match pool.as_ref() {
+            Some(p) => {
+                let results: Vec<Res<()>> = p.install(|| {
+                    file_entries
+                        .par_iter()
+                        .map(|entry| {
+                            restore_one_file(
+                                entry,
+                                root,
+                                chunk_map,
+                                pack_file,
+                                pack_entries,
+                                local_file,
+                                local_entries,
+                                local_map,
+                                None,
+                                false,
+                            )
+                        })
+                        .collect()
+                });
+                for r in results {
+                    r?;
+                }
+            }
+            None => {
+                for entry in &file_entries {
+                    restore_one_file(
+                        entry,
+                        root,
+                        chunk_map,
+                        pack_file,
+                        pack_entries,
+                        local_file,
+                        local_entries,
+                        local_map,
+                        None,
+                        false,
+                    )?;
+                }
+            }
+        }
+    } else {
+        for entry in &file_entries {
+            restore_one_file(
+                entry,
+                root,
+                chunk_map,
+                pack_file,
+                pack_entries,
+                local_file,
+                local_entries,
+                local_map,
+                pool.as_ref(),
+                workers > 1,
+            )?;
+        }
+    }
+    for entry in &manifest.files {
+        if entry.entry_type != "symlink" {
+            continue;
+        }
+        let target = root.join(&entry.path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if target.is_symlink() || target.exists() {
+            fs::remove_file(&target)?;
+        }
+        let link_target = entry
+            .target
+            .clone()
+            .ok_or_else(|| berr(format!("manifest 缺 symlink target：{}", entry.path)))?;
+        std::os::unix::fs::symlink(&link_target, &target)?;
+    }
+    let mut dirs: Vec<&FileEntryOut> = manifest
+        .files
+        .iter()
+        .filter(|e| e.entry_type == "dir")
+        .collect();
+    dirs.sort_by_key(|e| std::cmp::Reverse(e.path.matches('/').count()));
+    for entry in dirs {
+        let target = root.join(&entry.path);
+        let mode = entry.mode.unwrap_or(0o755);
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest) -> Res<()> {
+    if !dest.exists() {
+        fs::rename(staging, dest)?;
+        return Ok(());
+    }
+    for entry in &manifest.files {
+        let target = dest.join(&entry.path);
+        let conflict = match entry.entry_type.as_str() {
+            "dir" => target.exists() && !target.is_dir(),
+            "file" | "symlink" => target.is_dir() && !target.is_symlink(),
+            _ => false,
+        };
+        if conflict {
+            return Err(berr(format!("還原目標路徑衝突：{}", entry.path)));
+        }
+    }
+    for entry in &manifest.files {
+        if entry.entry_type == "dir" {
+            fs::create_dir_all(dest.join(&entry.path))?;
+        }
+    }
+    for entry in &manifest.files {
+        if entry.entry_type != "file" {
+            continue;
+        }
+        let from = staging.join(&entry.path);
+        let to = dest.join(&entry.path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&from, &to)?;
+    }
+    for entry in &manifest.files {
+        if entry.entry_type != "symlink" {
+            continue;
+        }
+        let from = staging.join(&entry.path);
+        let to = dest.join(&entry.path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if to.is_symlink() || to.exists() {
+            fs::remove_file(&to)?;
+        }
+        fs::rename(&from, &to)?;
+    }
+    let mut dirs: Vec<&FileEntryOut> = manifest
+        .files
+        .iter()
+        .filter(|e| e.entry_type == "dir")
+        .collect();
+    dirs.sort_by_key(|e| std::cmp::Reverse(e.path.matches('/').count()));
+    for entry in dirs {
+        let target = dest.join(&entry.path);
+        let mode = entry.mode.unwrap_or(0o755);
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
 fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
-    let workers = check_workers(args.workers)?;
+    let workers = resolve_restore_workers(args.workers)?;
     let bundle = resolve_path(Path::new(&args.bundle));
     let dest = resolve_path(Path::new(&args.dest));
     if paths_overlap(&bundle, &dest) {
@@ -862,106 +1205,41 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         }
         local_path = Some(lp);
     }
-    fs::create_dir_all(&dest)?;
-    for entry in &manifest.files {
-        if entry.entry_type == "dir" {
-            let target = dest.join(&entry.path);
-            fs::create_dir_all(&target)?;
-            let mode = entry.mode.unwrap_or(0o755);
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
-        }
+    if dest.exists() && !dest.is_dir() {
+        return Err(berr(format!(
+            "還原目標不是目錄：{}",
+            dest.display()
+        )));
     }
+    let dest_parent = match dest.parent() {
+        Some(p) => p.to_path_buf(),
+        None => return Err(berr("還原目標缺少父目錄")),
+    };
+    fs::create_dir_all(&dest_parent)?;
     let pack_file = File::open(&pack_path)?;
     let local_file: Option<File> = match &local_path {
         Some(p) => Some(File::open(p)?),
         None => None,
     };
-    for entry in &manifest.files {
-        if entry.entry_type != "file" {
-            continue;
-        }
-        let target = dest.join(&entry.path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let chunk_hashes = entry.chunks.clone().unwrap_or_default();
-        let mut tasks: Vec<(String, Vec<u8>, usize)> = Vec::with_capacity(chunk_hashes.len());
-        for digest in &chunk_hashes {
-            let cinfo = chunk_map
-                .get(digest)
-                .ok_or_else(|| berr(format!("manifest 引用未知 chunk：{}", short_hash(digest))))?;
-            let frame = if let (Some(idx), Some(lf)) = (local_map.get(digest), &local_file) {
-                let le = local_entries
-                    .get(*idx)
-                    .ok_or_else(|| berr("frame_index 超出範圍"))?;
-                read_frame(lf, *le)?
-            } else {
-                let pe = entries
-                    .get(cinfo.frame_index)
-                    .ok_or_else(|| berr("frame_index 超出範圍"))?;
-                read_frame(&pack_file, *pe)?
-            };
-            tasks.push((digest.clone(), frame, cinfo.size));
-        }
-        let file_size = entry.size.unwrap_or(0);
-        let parts: Vec<Vec<u8>> = if workers > 1 && file_size >= THREAD_MIN_BYTES && tasks.len() > 1
-        {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
-                .build()
-                .map_err(|e| berr(e.to_string()))?;
-            let results: Vec<Res<Vec<u8>>> = pool.install(|| {
-                tasks
-                    .par_iter()
-                    .map(|(d, f, s)| decompress_verify(d, f, *s))
-                    .collect()
-            });
-            let mut out = Vec::with_capacity(results.len());
-            for r in results {
-                out.push(r?);
-            }
-            out
-        } else {
-            let mut out = Vec::with_capacity(tasks.len());
-            for (d, f, s) in &tasks {
-                out.push(decompress_verify(d, f, *s)?);
-            }
-            out
-        };
-        let mut data = Vec::with_capacity(file_size as usize);
-        for part in &parts {
-            data.extend_from_slice(part);
-        }
-        match entry.size {
-            Some(s) if s == data.len() as u64 => {}
-            _ => return Err(AppError::Integrity(format!("檔案長度不符：{}", entry.path))),
-        }
-        if entry.blake3.as_deref() != Some(hash_bytes(&data, workers).as_str()) {
-            return Err(AppError::Integrity(format!(
-                "檔案 BLAKE3 不符：{}",
-                entry.path
-            )));
-        }
-        fs::write(&target, &data)?;
-        let mode = entry.mode.unwrap_or(0o644);
-        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    let staging = make_staging_dir(&dest)?;
+    let outcome = restore_into_staging(
+        &manifest,
+        &staging,
+        &chunk_map,
+        &pack_file,
+        &entries,
+        local_file.as_ref(),
+        &local_entries,
+        &local_map,
+        workers,
+    )
+    .and_then(|()| commit_staging(&staging, &dest, &manifest));
+    if let Err(e) = outcome {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
     }
-    for entry in &manifest.files {
-        if entry.entry_type != "symlink" {
-            continue;
-        }
-        let target = dest.join(&entry.path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if target.is_symlink() || target.exists() {
-            fs::remove_file(&target)?;
-        }
-        let link_target = entry
-            .target
-            .clone()
-            .ok_or_else(|| berr(format!("manifest 缺 symlink target：{}", entry.path)))?;
-        std::os::unix::fs::symlink(&link_target, &target)?;
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
     }
     Ok(manifest)
 }
@@ -1117,7 +1395,7 @@ fn parse_restore(tokens: Vec<String>) -> ParseOutcome {
     let mut positionals: Vec<String> = Vec::new();
     let mut expected: Option<Vec<String>> = None;
     let mut expected_drv_path: Option<String> = None;
-    let mut workers: i64 = DEFAULT_WORKERS;
+    let mut workers: Option<i64> = None;
     let mut local_pack_dir: Option<String> = None;
     while let Some(token) = it.next() {
         if token == "-h" || token == "--help" {
@@ -1137,7 +1415,7 @@ fn parse_restore(tokens: Vec<String>) -> ParseOutcome {
                 },
                 "workers" => match take_value(&mut it, inline, usage) {
                     Ok(v) => match parse_int_value(&v, usage) {
-                        Ok(n) => workers = n,
+                        Ok(n) => workers = Some(n),
                         Err(e) => return e,
                     },
                     Err(e) => return e,
