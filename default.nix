@@ -62,6 +62,7 @@ in
     )
   ) (pkgs.lib.filterAttrs (_: facts: (facts.sandboxTasks or [ ]) != [ ]) hostFacts);
   bundle = pkgs.callPackage ./pkgs/oikos-bundle.nix { };
+  bundleRust = pkgs.callPackage ./pkgs/oikos-bundle-rust.nix { };
   newHost = pkgs.callPackage ./pkgs/oikos-new-host.nix { };
   newAccount = pkgs.callPackage ./pkgs/oikos-new-account.nix { };
   installSystem = pkgs.callPackage ./pkgs/oikos-install.nix { repoRoot = ./.; };

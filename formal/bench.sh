@@ -58,9 +58,12 @@ seal_mbs = src / seal_s / 1e6
 restore_mbs = src / restore_s / 1e6
 overhead = bundle / src
 print(f"src_bytes={int(src)} bundle_bytes={int(bundle)} seal_MB/s={seal_mbs:.1f} restore_MB/s={restore_mbs:.1f} size_ratio={overhead:.3f}")
+import os
+seal_min = float(os.environ.get("BENCH_SEAL_MIN_MB_S", "100"))
+restore_min = float(os.environ.get("BENCH_RESTORE_MIN_MB_S", "200"))
 failures = []
-if seal_mbs < 100: failures.append("seal below 100 MB/s")
-if restore_mbs < 200: failures.append("restore below 200 MB/s")
+if seal_mbs < seal_min: failures.append("seal below gate")
+if restore_mbs < restore_min: failures.append("restore below gate")
 if overhead > 1.01 and src > bundle * 2: failures.append("dedup overhead above 1%")
 if failures:
     print("BENCH FAIL: " + "; ".join(failures))
