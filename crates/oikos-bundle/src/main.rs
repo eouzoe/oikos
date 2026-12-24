@@ -1167,7 +1167,7 @@ fn read_urandom(n: usize) -> Res<Vec<u8>> {
     }
     #[cfg(not(unix))]
     {
-        getrandom::getrandom(&mut buf).map_err(|e| berr(format!("getrandom failed: {e}")))?;
+        getrandom::fill(&mut buf).map_err(|e| berr(format!("getrandom failed: {e}")))?;
     }
     Ok(buf)
 }
