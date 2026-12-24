@@ -115,7 +115,8 @@ jobs:
                   data = rng.randbytes(1024 * 1024)
                   name = f"rand{idx}.bin"
               else:
-                  data = (hashlib.sha256(str(idx).encode()).digest() * 4096)[:1024 * 1024]
+                  block = hashlib.sha256(str(idx).encode()).digest()
+                  data = (block * (1024 * 1024 // len(block) + 1))[:1024 * 1024]
                   name = f"rep{idx}.bin"
               with open(os.path.join("payload", "sub", name), "wb") as f:
                   f.write(data)
