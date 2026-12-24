@@ -1512,8 +1512,8 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         )));
     }
     let dest_parent = match dest.parent() {
-        Some(p) => p.to_path_buf(),
-        None => return Err(berr("還原目標缺少父目錄")),
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
     };
     fs::create_dir_all(&dest_parent)?;
     let pack_file = File::open(&pack_path)?;
