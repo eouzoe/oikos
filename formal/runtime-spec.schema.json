@@ -51,6 +51,15 @@
         "account": {
           "type": "string",
           "minLength": 1
+        },
+        "egressAllow": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [],
+          "description": "per-run 出口白名單，元素為 host、host:port、*.host、*.host:port 或 *；缺省空陣列表示無出口。"
         }
       }
     },

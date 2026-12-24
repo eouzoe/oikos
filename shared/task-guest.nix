@@ -23,14 +23,23 @@ let
     ) (builtins.filter (d: d != "") topDirs);
 in
 {
-  environment.systemPackages = [ pkgs.findutils ];
+  environment.systemPackages = [
+    pkgs.findutils
+    pkgs.python3
+  ];
 
-  environment.etc = builtins.listToAttrs (
-    map (f: {
-      name = "oikos/claude/${f.relPath}";
-      value.source = f.source;
-    }) envFiles
-  );
+  environment.etc =
+    {
+      "oikos-guest-bridge.py" = {
+        source = ../pkgs/oikos-guest-bridge.py;
+        mode = "0444";
+      };
+    } // builtins.listToAttrs (
+      map (f: {
+        name = "oikos/claude/${f.relPath}";
+        value.source = f.source;
+      }) envFiles
+    );
 
   assertions = [
     {
@@ -76,6 +85,7 @@ in
     }
   ];
   microvm.vcpu = genericVcpu;
+  microvm.vsock.cid = 3;
 
   documentation.enable = false;
 
@@ -85,6 +95,15 @@ in
   programs.command-not-found.enable = false;
 
   system.stateVersion = "26.11";
+
+  systemd.services.oikos-guest-bridge = {
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network.target" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.python3}/bin/python3 /etc/oikos-guest-bridge.py";
+      Restart = "on-failure";
+    };
+  };
 
   systemd.services.oikos-task = {
     wantedBy = [ "multi-user.target" ];
@@ -157,6 +176,12 @@ in
       if [ -n "$pause_after" ]; then
         "$jq" -e '(.pause_after_step | type == "number") and (.pause_after_step >= 0) and (.pause_after_step == (.pause_after_step | floor))' "$spec" > /dev/null 2>&1 || fail_spec "pause_after_step must be a non-negative integer"
         [ "$steps_json" != "null" ] || fail_spec "pause_after_step requires steps"
+      fi
+      "$jq" -e '(.egressAllow // []) as $a | ($a | type == "array") and ([$a[] | select((type != "string") or (length == 0))] | length == 0)' "$spec" > /dev/null 2>&1 || fail_spec "egressAllow must be an array of non-empty strings"
+      egress_count=$("$jq" '(.egressAllow // []) | length' "$spec")
+      proxy_url=""
+      if [ "$egress_count" -gt 0 ]; then
+        proxy_url="http://127.0.0.1:3128"
       fi
       steps_done='[]'
       last_completed_step='null'
@@ -254,7 +279,11 @@ in
       run_as_task() {
         step_index="$1"
         step_command="$2"
-        PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+        if [ -n "$proxy_url" ]; then
+          PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url" http_proxy="$proxy_url" https_proxy="$proxy_url" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+        else
+          PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+        fi
       }
       prepare_secrets_mount() {
         [ -d /run/secrets ] || return 0
