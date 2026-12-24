@@ -171,7 +171,8 @@ jobs:
           }
           got = tree_hashes("restored")
           assert set(got) == set(expected), (sorted(got), sorted(expected))
-          print("cross-machine restore verified on", os.uname().sysname)
+          import platform
+          print("cross-machine restore verified on", platform.system())
           PYEOF
         shell: bash
       - name: Restore and verify on windows
@@ -200,7 +201,8 @@ jobs:
           }
           got = tree_hashes("restored")
           assert set(got) == set(expected), (sorted(got), sorted(expected))
-          print("cross-machine restore verified on", os.uname().sysname)
+          import platform
+          print("cross-machine restore verified on", platform.system())
           PYEOF
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
