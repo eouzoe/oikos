@@ -7,9 +7,66 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use zstd_safe::{CCtx, CParameter};
+
+
+#[cfg(unix)]
+fn entry_mode(md: &fs::Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(md) & 0o7777
+}
+#[cfg(not(unix))]
+fn entry_mode(_md: &fs::Metadata) -> u32 {
+    0o644
+}
+#[cfg(unix)]
+fn apply_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(mode))
+}
+#[cfg(not(unix))]
+fn apply_mode(_path: impl AsRef<Path>, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+#[cfg(unix)]
+fn read_at_offset(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut done = 0;
+    while done < buf.len() {
+        let n = file.read_at(&mut buf[done..], offset + done as u64)?;
+        if n == 0 {
+            break;
+        }
+        done += n;
+    }
+    Ok(done)
+}
+#[cfg(not(unix))]
+fn read_at_offset(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    let mut f = file.try_clone()?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut done = 0;
+    while done < buf.len() {
+        let n = f.read(&mut buf[done..])?;
+        if n == 0 {
+            break;
+        }
+        done += n;
+    }
+    Ok(done)
+}
+#[cfg(unix)]
+fn make_symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+    std::os::unix::fs::symlink(target.as_ref(), path.as_ref())
+}
+#[cfg(windows)]
+fn make_symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+    std::os::windows::fs::symlink_file(target.as_ref(), path.as_ref())
+}
+#[cfg(not(any(unix, windows)))]
+fn make_symlink(_target: impl AsRef<Path>, _path: impl AsRef<Path>) -> io::Result<()> {
+    Ok(())
+}
 
 const DEFAULT_AVG_CHUNK: i64 = 64 * 1024;
 const DEFAULT_ZSTD_LEVEL: i64 = 3;
@@ -348,7 +405,7 @@ fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>) -> Res<()> 
                 target,
             });
         } else if ft.is_dir() {
-            let mode = entry.metadata()?.mode() & 0o7777;
+            let mode = entry_mode(&entry.metadata()?);
             out.push(TreeEntry {
                 path: rel.clone(),
                 kind: TreeKind::Dir,
@@ -358,7 +415,7 @@ fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>) -> Res<()> 
             });
             walk_tree(&full, &rel, out)?;
         } else if ft.is_file() {
-            let mode = entry.metadata()?.mode() & 0o7777;
+            let mode = entry_mode(&entry.metadata()?);
             out.push(TreeEntry {
                 path: rel,
                 kind: TreeKind::File,
@@ -566,12 +623,13 @@ fn read_seek_table(path: &Path) -> Res<Vec<(u64, u32, u32)>> {
     Ok(entries)
 }
 
-fn read_frame(file: &File, entry: (u64, u32, u32)) -> Res<Vec<u8>> {
+fn read_frame(path: &Path, entry: (u64, u32, u32)) -> Res<Vec<u8>> {
+    let file = File::open(path)?;
     let (offset, csize, _) = entry;
     let mut data = vec![0u8; csize as usize];
     let mut done = 0usize;
     while done < data.len() {
-        let n = file.read_at(&mut data[done..], offset + done as u64)?;
+        let n = read_at_offset(&file, &mut data[done..], offset + done as u64)?;
         if n == 0 {
             return Err(berr("讀取 frame 時檔案提前結束"));
         }
@@ -862,8 +920,8 @@ struct FrameTask {
 
 fn load_and_decompress(
     task: &FrameTask,
-    pack_file: &File,
-    local_file: Option<&File>,
+    pack_file: &Path,
+    local_file: Option<&Path>,
 ) -> Res<Vec<u8>> {
     let source = if task.local {
         match local_file {
@@ -881,9 +939,9 @@ fn restore_one_file(
     entry: &FileEntryOut,
     root: &Path,
     chunk_map: &HashMap<String, ChunkInfo>,
-    pack_file: &File,
+    pack_file: &Path,
     pack_entries: &[(u64, u32, u32)],
-    local_file: Option<&File>,
+    local_file: Option<&Path>,
     local_entries: &[(u64, u32, u32)],
     local_map: &HashMap<String, usize>,
     pool: Option<&rayon::ThreadPool>,
@@ -973,7 +1031,7 @@ fn restore_one_file(
         out.flush()?;
     }
     let mode = entry.mode.unwrap_or(0o644);
-    fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    apply_mode(&target, mode)?;
     Ok(())
 }
 
@@ -981,9 +1039,9 @@ fn restore_into_staging(
     manifest: &Manifest,
     root: &Path,
     chunk_map: &HashMap<String, ChunkInfo>,
-    pack_file: &File,
+    pack_file: &Path,
     pack_entries: &[(u64, u32, u32)],
-    local_file: Option<&File>,
+    local_file: Option<&Path>,
     local_entries: &[(u64, u32, u32)],
     local_map: &HashMap<String, usize>,
     workers: usize,
@@ -1089,7 +1147,7 @@ fn restore_into_staging(
             .target
             .clone()
             .ok_or_else(|| berr(format!("manifest 缺 symlink target：{}", entry.path)))?;
-        std::os::unix::fs::symlink(&link_target, &target)?;
+        make_symlink(&link_target, &target)?;
     }
     let mut dirs: Vec<&FileEntryOut> = manifest
         .files
@@ -1100,7 +1158,7 @@ fn restore_into_staging(
     for entry in dirs {
         let target = root.join(&entry.path);
         let mode = entry.mode.unwrap_or(0o755);
-        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+        apply_mode(&target, mode)?;
     }
     Ok(())
 }
@@ -1120,8 +1178,15 @@ struct RemintOutcome {
 
 fn read_urandom(n: usize) -> Res<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    let mut f = File::open("/dev/urandom")?;
-    f.read_exact(&mut buf)?;
+    #[cfg(unix)]
+    {
+        let mut f = File::open("/dev/urandom")?;
+        f.read_exact(&mut buf)?;
+    }
+    #[cfg(not(unix))]
+    {
+        getrandom::fill(&mut buf).map_err(|e| berr(format!("getrandom failed: {e}")))?;
+    }
     Ok(buf)
 }
 
@@ -1234,19 +1299,19 @@ fn remint_staging(root: &Path, identity: &InstanceIdentity) -> Res<RemintOutcome
             }
             if rel == "etc/machine-id" || rel == "var/lib/dbus/machine-id" {
                 fs::write(&full, format!("{}\n", identity.machine_id))?;
-                fs::set_permissions(&full, fs::Permissions::from_mode(0o444))?;
+                apply_mode(&full, 0o444)?;
                 reminted.push(rel);
                 continue;
             }
             if rel == "etc/hostname" {
                 fs::write(&full, format!("{}\n", identity.hostname))?;
-                fs::set_permissions(&full, fs::Permissions::from_mode(0o644))?;
+                apply_mode(&full, 0o644)?;
                 reminted.push(rel);
                 continue;
             }
             if matches!(base.as_str(), "random-seed" | "urandom-seed" | "random_seed") {
                 fs::write(&full, &identity.random_seed)?;
-                fs::set_permissions(&full, fs::Permissions::from_mode(0o600))?;
+                apply_mode(&full, 0o600)?;
                 reminted.push(rel);
                 continue;
             }
@@ -1291,7 +1356,7 @@ fn remint_staging(root: &Path, identity: &InstanceIdentity) -> Res<RemintOutcome
         &pending,
         "{\"credential_mode\":\"pending_reauth\",\"state\":\"pending-reauth\"}\n",
     )?;
-    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600))?;
+    apply_mode(&pending, 0o600)?;
     let record = serde_json::json!({
         "credential_mode": "pending_reauth",
         "credential_state": "pending-reauth",
@@ -1309,7 +1374,7 @@ fn remint_staging(root: &Path, identity: &InstanceIdentity) -> Res<RemintOutcome
     let mut text = serde_json::to_string_pretty(&record)?;
     text.push('\n');
     fs::write(&identity_path, text)?;
-    fs::set_permissions(&identity_path, fs::Permissions::from_mode(0o600))?;
+    apply_mode(&identity_path, 0o600)?;
     Ok(RemintOutcome {
         deleted_paths: deleted,
         extra_paths: vec![
@@ -1397,7 +1462,7 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
     for entry in dirs {
         let target = dest.join(&entry.path);
         let mode = entry.mode.unwrap_or(0o755);
-        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+        apply_mode(&target, mode)?;
     }
     Ok(())
 }
@@ -1472,13 +1537,13 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         )));
     }
     let dest_parent = match dest.parent() {
-        Some(p) => p.to_path_buf(),
-        None => return Err(berr("還原目標缺少父目錄")),
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
     };
     fs::create_dir_all(&dest_parent)?;
-    let pack_file = File::open(&pack_path)?;
-    let local_file: Option<File> = match &local_path {
-        Some(p) => Some(File::open(p)?),
+    let pack_file = pack_path.clone();
+    let local_file: Option<PathBuf> = match &local_path {
+        Some(p) => Some(p.clone()),
         None => None,
     };
     let identity = new_instance_identity()?;
@@ -1489,7 +1554,7 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         &chunk_map,
         &pack_file,
         &entries,
-        local_file.as_ref(),
+        local_file.as_deref(),
         &local_entries,
         &local_map,
         workers,
