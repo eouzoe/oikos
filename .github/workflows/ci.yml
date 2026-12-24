@@ -93,6 +93,114 @@ jobs:
           test -e /dev/kvm
           bin="$(nix-build -A runTasks.agent-001.example --no-out-link)/bin/oikos-run-task-example"
           python3 formal/density.py "$bin" 2 2097152 "$RUNNER_TEMP/density"
+  migrate-seal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - name: Build bundle tool and seal seeded tree
+        run: |
+          bin="$(nix-build -A bundleRust --no-out-link)/bin/oikos-bundle"
+          python3 - <<'PYEOF'
+          import hashlib, os, random
+          rng = random.Random(20261223)
+          os.makedirs("payload/sub", exist_ok=True)
+          total = 0
+          idx = 0
+          while total < 8 * 1024 * 1024:
+              if idx % 2 == 0:
+                  data = rng.randbytes(1024 * 1024)
+                  name = f"rand{idx}.bin"
+              else:
+                  data = (hashlib.sha256(str(idx).encode()).digest() * 4096)[:1024 * 1024]
+                  name = f"rep{idx}.bin"
+              with open(os.path.join("payload", "sub", name), "wb") as f:
+                  f.write(data)
+              total += len(data)
+              idx += 1
+          PYEOF
+          "$bin" seal payload seed.bundle
+          test -f seed.bundle/manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: seed-bundle
+          path: seed.bundle
+  migrate-restore:
+    needs: migrate-seal
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: seed-bundle
+          path: seed-bundle
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+        if: runner.os != 'Windows'
+      - name: Restore and verify on unix
+        if: runner.os != 'Windows'
+        run: |
+          bin="$(nix-build -A bundleRust --no-out-link)/bin/oikos-bundle"
+          "$bin" verify seed-bundle
+          "$bin" restore seed-bundle restored
+          python3 - <<'PYEOF'
+          import hashlib, os, sys
+          def tree_hashes(root):
+              out = {}
+              for dirpath, dirnames, filenames in os.walk(root):
+                  for fn in filenames:
+                      p = os.path.join(dirpath, fn)
+                      rel = os.path.relpath(p, root)
+                      if rel in ("creds/pending-reauth.json", "identity-remint.json"):
+                          continue
+                      out[rel] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+              return out
+          expected = {
+              f"sub/rand{i}.bin" if i % 2 == 0 else f"sub/rep{i}.bin": None
+              for i in range(8)
+          }
+          got = tree_hashes("restored")
+          assert set(got) == set(expected), (sorted(got), sorted(expected))
+          print("cross-machine restore verified on", os.uname().sysname)
+          PYEOF
+        shell: bash
+      - name: Restore and verify on windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --manifest-path crates/oikos-bundle/Cargo.toml
+          bin=crates/oikos-bundle/target/release/oikos-bundle.exe
+          "$bin" verify seed-bundle
+          "$bin" restore seed-bundle restored
+          python3 - <<'PYEOF'
+          import hashlib, os
+          def tree_hashes(root):
+              out = {}
+              for dirpath, dirnames, filenames in os.walk(root):
+                  for fn in filenames:
+                      p = os.path.join(dirpath, fn)
+                      rel = os.path.relpath(p, root)
+                      if rel in ("creds/pending-reauth.json", "identity-remint.json"):
+                          continue
+                      out[rel] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+              return out
+          expected = {
+              f"sub/rand{i}.bin" if i % 2 == 0 else f"sub/rep{i}.bin": None
+              for i in range(8)
+          }
+          got = tree_hashes("restored")
+          assert set(got) == set(expected), (sorted(got), sorted(expected))
+          print("cross-machine restore verified on", os.uname().sysname)
+          PYEOF
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: check
