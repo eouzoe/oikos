@@ -623,12 +623,13 @@ fn read_seek_table(path: &Path) -> Res<Vec<(u64, u32, u32)>> {
     Ok(entries)
 }
 
-fn read_frame(file: &File, entry: (u64, u32, u32)) -> Res<Vec<u8>> {
+fn read_frame(path: &Path, entry: (u64, u32, u32)) -> Res<Vec<u8>> {
+    let file = File::open(path)?;
     let (offset, csize, _) = entry;
     let mut data = vec![0u8; csize as usize];
     let mut done = 0usize;
     while done < data.len() {
-        let n = read_at_offset(file, &mut data[done..], offset + done as u64)?;
+        let n = read_at_offset(&file, &mut data[done..], offset + done as u64)?;
         if n == 0 {
             return Err(berr("讀取 frame 時檔案提前結束"));
         }
@@ -919,8 +920,8 @@ struct FrameTask {
 
 fn load_and_decompress(
     task: &FrameTask,
-    pack_file: &File,
-    local_file: Option<&File>,
+    pack_file: &Path,
+    local_file: Option<&Path>,
 ) -> Res<Vec<u8>> {
     let source = if task.local {
         match local_file {
@@ -938,9 +939,9 @@ fn restore_one_file(
     entry: &FileEntryOut,
     root: &Path,
     chunk_map: &HashMap<String, ChunkInfo>,
-    pack_file: &File,
+    pack_file: &Path,
     pack_entries: &[(u64, u32, u32)],
-    local_file: Option<&File>,
+    local_file: Option<&Path>,
     local_entries: &[(u64, u32, u32)],
     local_map: &HashMap<String, usize>,
     pool: Option<&rayon::ThreadPool>,
@@ -1038,9 +1039,9 @@ fn restore_into_staging(
     manifest: &Manifest,
     root: &Path,
     chunk_map: &HashMap<String, ChunkInfo>,
-    pack_file: &File,
+    pack_file: &Path,
     pack_entries: &[(u64, u32, u32)],
-    local_file: Option<&File>,
+    local_file: Option<&Path>,
     local_entries: &[(u64, u32, u32)],
     local_map: &HashMap<String, usize>,
     workers: usize,
@@ -1540,9 +1541,9 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         _ => PathBuf::from("."),
     };
     fs::create_dir_all(&dest_parent)?;
-    let pack_file = File::open(&pack_path)?;
-    let local_file: Option<File> = match &local_path {
-        Some(p) => Some(File::open(p)?),
+    let pack_file = pack_path.clone();
+    let local_file: Option<PathBuf> = match &local_path {
+        Some(p) => Some(p.clone()),
         None => None,
     };
     let identity = new_instance_identity()?;
@@ -1553,7 +1554,7 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         &chunk_map,
         &pack_file,
         &entries,
-        local_file.as_ref(),
+        local_file.as_deref(),
         &local_entries,
         &local_map,
         workers,
