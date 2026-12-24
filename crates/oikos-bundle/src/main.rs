@@ -1160,8 +1160,15 @@ struct RemintOutcome {
 
 fn read_urandom(n: usize) -> Res<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    let mut f = File::open("/dev/urandom")?;
-    f.read_exact(&mut buf)?;
+    #[cfg(unix)]
+    {
+        let mut f = File::open("/dev/urandom")?;
+        f.read_exact(&mut buf)?;
+    }
+    #[cfg(not(unix))]
+    {
+        getrandom::getrandom(&mut buf).map_err(|e| berr(format!("getrandom failed: {e}")))?;
+    }
     Ok(buf)
 }
 
