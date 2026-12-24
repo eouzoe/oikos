@@ -30,13 +30,30 @@ fn apply_mode(_path: impl AsRef<Path>, _mode: u32) -> io::Result<()> {
 }
 #[cfg(unix)]
 fn read_at_offset(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+    use std::os::unix::fs::FileExt;
+    let mut done = 0;
+    while done < buf.len() {
+        let n = file.read_at(&mut buf[done..], offset + done as u64)?;
+        if n == 0 {
+            break;
+        }
+        done += n;
+    }
+    Ok(done)
 }
 #[cfg(not(unix))]
 fn read_at_offset(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut f = file.try_clone()?;
     f.seek(SeekFrom::Start(offset))?;
-    f.read(buf)
+    let mut done = 0;
+    while done < buf.len() {
+        let n = f.read(&mut buf[done..])?;
+        if n == 0 {
+            break;
+        }
+        done += n;
+    }
+    Ok(done)
 }
 #[cfg(unix)]
 fn make_symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
