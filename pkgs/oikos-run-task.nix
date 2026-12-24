@@ -99,6 +99,7 @@ let
         raise SystemExit(main(sys.argv))
     # OIKOS_IMPORT_HELPER_END
   '';
+  hostProxy = pkgs.callPackage ./oikos-host-proxy.nix { };
 in
 pkgs.writeShellApplication {
   name = "oikos-run-task-${task.name}";
@@ -128,6 +129,7 @@ pkgs.writeShellApplication {
     keep_instance=0
     if [ -n "''${OIKOS_KEEP_INSTANCE:-}" ]; then keep_instance="$OIKOS_KEEP_INSTANCE"; fi
     runner_pid=""
+    host_proxy_pid=""
     imported_dir="$state_dir/imported"
     staging_dir=""
     max_output_bytes=${toString maxOutputBytes}
@@ -153,7 +155,7 @@ pkgs.writeShellApplication {
     chmod 0700 "$state_dir"
     exec 9>"$state_dir/.lock"
     flock -n 9 || { echo "task already running: ${task.name}" >&2; exit 75; }
-    trap 'if [ -n "''${runner_pid:-}" ]; then kill "$runner_pid" >/dev/null 2>&1 || true; fi; systemctl stop "microvm@$run_id.service" >/dev/null 2>&1 || true; if [ "$keep_instance" != "1" ]; then rm -rf "$instance_dir"; fi; if [ -n "''${staging_dir:-}" ]; then rm -rf "$staging_dir"; fi; if [ -n "''${secret_staging_dir:-}" ]; then chmod -R u+w "$secret_staging_dir" >/dev/null 2>&1 || true; rm -rf "$secret_staging_dir"; fi' EXIT
+    trap 'if [ -n "''${host_proxy_pid:-}" ]; then kill "$host_proxy_pid" >/dev/null 2>&1 || true; wait "$host_proxy_pid" 2>/dev/null || true; fi; if [ -n "''${runner_pid:-}" ]; then kill "$runner_pid" >/dev/null 2>&1 || true; fi; systemctl stop "microvm@$run_id.service" >/dev/null 2>&1 || true; if [ "$keep_instance" != "1" ]; then rm -rf "$instance_dir"; fi; if [ -n "''${staging_dir:-}" ]; then rm -rf "$staging_dir"; fi; if [ -n "''${secret_staging_dir:-}" ]; then chmod -R u+w "$secret_staging_dir" >/dev/null 2>&1 || true; rm -rf "$secret_staging_dir"; fi' EXIT
     rm -rf "$imported_dir" "$instance_dir"
     mkdir -p "$imported_dir" "$instance_dir"
     chmod 0700 "$imported_dir"
@@ -175,6 +177,7 @@ pkgs.writeShellApplication {
     eff_mem_mib=${toString task.memMib}
     eff_account=${lib.escapeShellArg task.account}
     eff_steps_json=${lib.escapeShellArg (if taskSteps == null then "null" else builtins.toJSON taskSteps)}
+    eff_egress_json=${lib.escapeShellArg (builtins.toJSON (task.egressAllow or []))}
     if [ -n "$workspace_src" ] && [ -f "$staging_dir/runtime-spec.json" ]; then
       resume_spec_task_id="$(jq -r '.task_id // empty' "$staging_dir/runtime-spec.json")"
       if [ "$resume_spec_task_id" != "${task.name}" ]; then
@@ -187,6 +190,7 @@ pkgs.writeShellApplication {
       eff_command="$(jq -r '.command' "$staging_dir/runtime-spec.json")"
       eff_account="$(jq -r '.account' "$staging_dir/runtime-spec.json")"
       eff_steps_json="$(jq -c '.steps // null' "$staging_dir/runtime-spec.json")"
+      eff_egress_json="$(jq -c '.egressAllow // []' "$staging_dir/runtime-spec.json")"
     fi
     if [ -n "''${OIKOS_STEPS_JSON:-}" ]; then
       steps_json_input="$OIKOS_STEPS_JSON"
@@ -196,6 +200,16 @@ pkgs.writeShellApplication {
         exit 73
       fi
     fi
+    if [ -n "''${OIKOS_EGRESS_ALLOW_JSON:-}" ]; then
+      egress_json_input="$OIKOS_EGRESS_ALLOW_JSON"
+      if [ -f "$egress_json_input" ]; then egress_json_input="$(cat "$egress_json_input")"; fi
+      eff_egress_json="$egress_json_input"
+    fi
+    if ! printf '%s' "$eff_egress_json" | jq -e 'type == "array" and ([.[] | select((type != "string") or (length == 0))] | length == 0)' >/dev/null 2>&1; then
+      echo "egressAllow must be a JSON array of non-empty strings" >&2
+      exit 73
+    fi
+    eff_egress_json="$(printf '%s' "$eff_egress_json" | jq -c '.')"
     pause_after_step=""
     if [ -n "''${OIKOS_PAUSE_AFTER_STEP:-}" ]; then pause_after_step="$OIKOS_PAUSE_AFTER_STEP"; fi
     if [ -n "$pause_after_step" ]; then
@@ -220,8 +234,9 @@ pkgs.writeShellApplication {
       --arg workspace "/workspace" \
       --arg account "$eff_account" \
       --argjson steps "$eff_steps_json" \
+      --argjson egress_allow "$eff_egress_json" \
       --arg pause_after_step "$pause_after_step" \
-      '{task_id: $task_id, run_id: $run_id, timeout_seconds: $timeout_seconds, vcpu: $vcpu, mem_mib: $mem_mib, command: $command, workspace: $workspace, account: $account} + (if $steps != null then {steps: $steps} else {} end) + (if $pause_after_step != "" then {pause_after_step: ($pause_after_step | tonumber)} else {} end)' \
+      '{task_id: $task_id, run_id: $run_id, timeout_seconds: $timeout_seconds, vcpu: $vcpu, mem_mib: $mem_mib, command: $command, workspace: $workspace, account: $account, egressAllow: $egress_allow} + (if $steps != null then {steps: $steps} else {} end) + (if $pause_after_step != "" then {pause_after_step: ($pause_after_step | tonumber)} else {} end)' \
       > "$staging_dir/runtime-spec.json"
     vm_spec_digest="$(jq -cS . "$staging_dir/runtime-spec.json" | sha256sum | cut -d' ' -f1)"
     remint_machine_id="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
@@ -287,6 +302,24 @@ pkgs.writeShellApplication {
         run_mode=direct
       fi
     fi
+    if [ "$eff_egress_json" != "[]" ]; then
+      egress_log_file="$state_dir/egress.log"
+      : > "$egress_log_file"
+      ${hostProxy}/bin/oikos-host-proxy --uds-base "$instance_dir/notify.vsock" --port 3128 --egress-allow-json "$eff_egress_json" --log-file "$egress_log_file" > "$state_dir/host-proxy.log" 2>&1 &
+      host_proxy_pid=$!
+      proxy_wait=0
+      while [ "$proxy_wait" -lt 50 ]; do
+        if [ -S "$instance_dir/notify.vsock_3128" ]; then break; fi
+        kill -0 "$host_proxy_pid" 2>/dev/null || break
+        sleep 0.1
+        proxy_wait=$((proxy_wait + 1))
+      done
+      if ! kill -0 "$host_proxy_pid" 2>/dev/null || [ ! -S "$instance_dir/notify.vsock_3128" ]; then
+        echo "host egress proxy failed to start" >&2
+        cat "$state_dir/host-proxy.log" >&2 || true
+        exit 73
+      fi
+    fi
     if [ "$run_mode" = "systemd" ]; then
       systemctl start "microvm@$run_id.service" || true
       deadline=$((SECONDS + eff_timeout + 120))
@@ -323,6 +356,11 @@ pkgs.writeShellApplication {
       fi
       wait "$runner_pid" 2>/dev/null || true
       runner_pid=""
+    fi
+    if [ -n "$host_proxy_pid" ]; then
+      kill "$host_proxy_pid" >/dev/null 2>&1 || true
+      wait "$host_proxy_pid" 2>/dev/null || true
+      host_proxy_pid=""
     fi
     error=""
     truncated=false

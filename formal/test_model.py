@@ -799,6 +799,48 @@ class GuestScriptStateStepsTests(unittest.TestCase):
             self.assertIn("steps", proc.stderr)
             self.assertEqual(self._status(out), "65")
 
+    def test_egress_allow_injects_proxy_env(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            command = 'printf "proxy=%s\n" "${HTTP_PROXY:-none}"'
+            spec = self._spec(command=command, egressAllow=["example.com:443"])
+            self._run_guest(ws, out, spec)
+            self.assertEqual(
+                self._out_lines(out), ["proxy=http://127.0.0.1:3128"]
+            )
+            self.assertEqual(self._status(out), "0")
+
+    def test_egress_empty_or_missing_leaves_proxy_env_unset(self):
+        for extra in ({}, {"egressAllow": []}):
+            with self.subTest(extra=extra):
+                with _tempfile.TemporaryDirectory() as td:
+                    base = _Path(td)
+                    ws, out = base / "ws", base / "out"
+                    ws.mkdir(); out.mkdir()
+                    command = 'printf "proxy=%s\n" "${HTTP_PROXY:-none}"'
+                    spec = self._spec(command=command)
+                    spec.update(extra)
+                    self._run_guest(ws, out, spec)
+                    self.assertEqual(self._out_lines(out), ["proxy=none"])
+
+    def test_invalid_egress_allow_fails_65(self):
+        for bad in ("example.com", [""], [123], {"host": "example.com"}):
+            with self.subTest(bad=bad):
+                with _tempfile.TemporaryDirectory() as td:
+                    base = _Path(td)
+                    ws, out = base / "ws", base / "out"
+                    ws.mkdir(); out.mkdir()
+                    proc = self._run_guest(
+                        ws,
+                        out,
+                        self._spec(egressAllow=bad),
+                        expected_rc=65,
+                    )
+                    self.assertIn("egressAllow", proc.stderr)
+                    self.assertEqual(self._status(out), "65")
+
 
 import json as _json
 import random as _random
@@ -1045,6 +1087,657 @@ class BundleCryptoInterfaceTests(unittest.TestCase):
                 bundle.seal(
                     src, base / "b3", version_refs=["ref-a"], ciphertext_only="yes"
                 )
+
+
+import importlib.util as _egress_importlib
+import socket as _egress_socket
+import threading as _egress_threading
+
+
+def _load_py_module(name, rel_path):
+    path = _Path(__file__).resolve().parent.parent / rel_path
+    spec = _egress_importlib.spec_from_file_location(name, path)
+    module = _egress_importlib.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+host_proxy = _load_py_module(
+    "oikos_host_proxy_under_test", _Path("pkgs") / "oikos-host-proxy.py"
+)
+guest_bridge = _load_py_module(
+    "oikos_guest_bridge_under_test", _Path("pkgs") / "oikos-guest-bridge.py"
+)
+
+
+def _recv_until(sock, marker, timeout=5):
+    sock.settimeout(timeout)
+    data = b""
+    while marker not in data:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _recv_exact(sock, count, timeout=5):
+    sock.settimeout(timeout)
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _fake_upstream():
+    proxy_end, test_end = _egress_socket.socketpair()
+    test_end.settimeout(5)
+    calls = []
+
+    def connector(ip, port, timeout):
+        calls.append((ip, port))
+        return proxy_end
+
+    return connector, calls, test_end, proxy_end
+
+
+class EgressConnectParseTests(unittest.TestCase):
+    def test_positive_connect_target_and_request_line(self):
+        self.assertEqual(
+            host_proxy.parse_connect_target("Example.COM:443"),
+            ("example.com", 443),
+        )
+        self.assertEqual(
+            host_proxy.parse_connect_target("example.com.:1"),
+            ("example.com", 1),
+        )
+        self.assertEqual(
+            host_proxy.parse_connect_target("93.184.216.34:65535"),
+            ("93.184.216.34", 65535),
+        )
+        self.assertEqual(
+            host_proxy.parse_connect_target("[2001:db8::1]:8443"),
+            ("2001:db8::1", 8443),
+        )
+        method, target, version = host_proxy.parse_request_line(
+            b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443"
+        )
+        self.assertEqual(
+            (method, target, version),
+            ("CONNECT", "example.com:443", "HTTP/1.1"),
+        )
+
+    def test_negative_connect_targets_rejected(self):
+        for target in (
+            "example.com",
+            "example.com:0",
+            "example.com:65536",
+            "example.com:abc",
+            ":443",
+            "exa mple.com:443",
+            "user@example.com:443",
+            "example.com:443:22",
+            "[2001:db8::1]",
+            "[2001:db8::1:443",
+            "-bad.example.com:443",
+            "bad..example.com:443",
+            "example.com:443/path",
+            "example.com:-1",
+        ):
+            with self.subTest(target=target):
+                with self.assertRaises(ValueError):
+                    host_proxy.parse_connect_target(target)
+
+    def test_negative_request_lines_rejected(self):
+        for head in (
+            b"CONNECT example.com:443\r\n",
+            b"CONNECT example.com:443 HTTP/2.0\r\n",
+            b"\r\n",
+            b"CONNECT\r\n",
+        ):
+            with self.subTest(head=head):
+                with self.assertRaises(ValueError):
+                    host_proxy.parse_request_line(head)
+
+
+class EgressAllowlistTests(unittest.TestCase):
+    def test_exact_wildcard_and_port_cases(self):
+        cases = (
+            ("api.example.com", 443, ["*.example.com"], True),
+            ("deep.sub.example.com", 443, ["*.example.com"], True),
+            ("example.com", 443, ["*.example.com"], False),
+            ("badexample.com", 443, ["*.example.com"], False),
+            ("example.com.evil.com", 443, ["*.example.com"], False),
+            ("api.example.com", 8443, ["*.example.com:443"], False),
+            ("api.example.com", 443, ["*.example.com:443"], True),
+            ("anything.test", 12345, ["*"], True),
+            ("anything.test", 443, ["*:443"], True),
+            ("anything.test", 12345, ["*:443"], False),
+            ("EXAMPLE.com.", 443, ["example.com"], True),
+            ("example.com", 443, [], False),
+            ("1.2.3.4", 443, ["1.2.3.4:443"], True),
+            ("1.2.3.4", 8443, ["1.2.3.4:443"], False),
+            ("example.com", 443, ["other.com", "example.com:443"], True),
+            ("example.com", 443, ["", "example.com:99999", "example.com:bad"], False),
+        )
+        for host, port, allow, expected in cases:
+            with self.subTest(host=host, port=port, allow=allow):
+                self.assertEqual(
+                    host_proxy.match_allowlist(host, port, allow), expected
+                )
+
+    def test_parse_allow_entry_forms(self):
+        self.assertEqual(
+            host_proxy.parse_allow_entry("*.Example.com:443"),
+            ("*.example.com", 443),
+        )
+        self.assertEqual(host_proxy.parse_allow_entry("example.com"), ("example.com", None))
+        self.assertEqual(
+            host_proxy.parse_allow_entry("[2001:db8::1]:443"),
+            ("2001:db8::1", 443),
+        )
+        self.assertEqual(host_proxy.parse_allow_entry("*"), ("*", None))
+        with self.assertRaises(ValueError):
+            host_proxy.validate_allowlist(["example.com", 123])
+        with self.assertRaises(ValueError):
+            host_proxy.validate_allowlist("example.com")
+
+    def test_select_targets_dns_and_ip_cases(self):
+        self.assertEqual(
+            host_proxy.select_targets(
+                "example.com", 443, ["example.com"], ["93.184.216.34"]
+            ),
+            (True, "allowed", ["93.184.216.34"]),
+        )
+        self.assertEqual(
+            host_proxy.select_targets(
+                "example.com", 443, ["example.com"], ["10.0.0.5"]
+            ),
+            (False, "non-global-destination", []),
+        )
+        self.assertEqual(
+            host_proxy.select_targets(
+                "example.com",
+                443,
+                ["example.com"],
+                ["93.184.216.34", "169.254.169.254"],
+            ),
+            (False, "non-global-destination", []),
+        )
+        self.assertEqual(
+            host_proxy.select_targets("example.com", 443, ["example.com"], []),
+            (False, "dns-empty", []),
+        )
+        self.assertEqual(
+            host_proxy.select_targets(
+                "other.com", 443, ["example.com"], ["93.184.216.34"]
+            ),
+            (False, "not-allowed", []),
+        )
+        self.assertEqual(
+            host_proxy.select_targets("93.184.216.34", 443, ["*"], []),
+            (True, "allowed", ["93.184.216.34"]),
+        )
+        self.assertEqual(
+            host_proxy.select_targets("127.0.0.1", 18080, ["*"], []),
+            (False, "non-global-destination", []),
+        )
+        self.assertEqual(
+            host_proxy.select_targets(
+                "127.0.0.1", 18080, ["127.0.0.1:18080"], []
+            ),
+            (True, "allowed", ["127.0.0.1"]),
+        )
+
+
+class EgressMuxHeaderTests(unittest.TestCase):
+    def test_connect_and_ok_roundtrip(self):
+        self.assertEqual(host_proxy.format_mux_connect(3128), b"CONNECT 3128\n")
+        self.assertEqual(host_proxy.parse_mux_connect(b"CONNECT 3128\n"), 3128)
+        self.assertEqual(host_proxy.parse_mux_connect(b"CONNECT 3128\r\n"), 3128)
+        self.assertEqual(
+            host_proxy.format_mux_ok(1073741824), b"OK 1073741824\n"
+        )
+        self.assertEqual(
+            host_proxy.parse_mux_ok(b"OK 1073741824\n"), 1073741824
+        )
+
+    def test_mux_rejects_malformed_lines(self):
+        for data in (
+            b"CONNECT 3128",
+            b"CONNECT3128\n",
+            b"CONNECT abc\n",
+            b"CONNECT -1\n",
+            b"CONNECT 3128 extra\n",
+            b"OK 3128\n",
+            b"CONNECT 4294967296\n",
+            b"CONNECT \n",
+        ):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    host_proxy.parse_mux_connect(data)
+        with self.assertRaises(ValueError):
+            host_proxy.parse_mux_ok(b"CONNECT 3128\n")
+        with self.assertRaises(TypeError):
+            host_proxy.parse_mux_connect("CONNECT 3128\n")
+
+    def test_mux_format_rejects_bad_ports(self):
+        for port in (-1, 0, 4294967296, True, "3128"):
+            with self.subTest(port=port):
+                with self.assertRaises((ValueError, TypeError)):
+                    host_proxy.format_mux_connect(port)
+
+    def test_guest_uds_path_derivation(self):
+        self.assertEqual(
+            host_proxy.guest_uds_path("/run/inst/notify.vsock", 3128),
+            "/run/inst/notify.vsock_3128",
+        )
+        with self.assertRaises((ValueError, TypeError)):
+            host_proxy.guest_uds_path("/run/inst/notify.vsock", 0)
+
+    def test_dial_guest_via_mux_over_unix_socket(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td) / "notify.vsock"
+            listener = host_proxy.make_unix_listener(str(base))
+            seen = []
+            server_error = []
+
+            def server():
+                try:
+                    conn, _addr = listener.accept()
+                    conn.settimeout(5)
+                    line = host_proxy.read_mux_line(conn)
+                    seen.append(host_proxy.parse_mux_connect(line))
+                    conn.sendall(host_proxy.format_mux_ok(1073741824))
+                    conn.close()
+                except BaseException as exc:
+                    server_error.append(exc)
+
+            thread = _egress_threading.Thread(target=server, daemon=True)
+            thread.start()
+            try:
+                sock, assigned = host_proxy.dial_guest_via_mux(str(base), 3128, timeout=5)
+                sock.close()
+            finally:
+                thread.join(timeout=5)
+                listener.close()
+            self.assertEqual(server_error, [])
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(seen, [3128])
+            self.assertEqual(assigned, 1073741824)
+
+    def test_unix_listener_rebind_after_path_unlinked(self):
+        with _tempfile.TemporaryDirectory() as td:
+            path = str(_Path(td) / "notify.vsock_3128")
+            listener = host_proxy.make_unix_listener(path)
+            try:
+                self.assertTrue(os.path.exists(path))
+                os.unlink(path)
+                listener = host_proxy.rebind_unix_listener_if_missing(listener, path)
+                self.assertTrue(os.path.exists(path))
+            finally:
+                listener.close()
+
+
+class EgressHandlerSocketpairTests(unittest.TestCase):
+    def _pair(self):
+        client, proxy_side = _egress_socket.socketpair()
+        client.settimeout(5)
+        proxy_side.settimeout(5)
+        return client, proxy_side
+
+    def test_allowed_connect_returns_200_and_tunnels_bytes(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        events = []
+        thread = None
+        try:
+            client.sendall(
+                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+            )
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com:443"],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNotNone(upstream)
+            response = _recv_until(client, b"\r\n\r\n")
+            self.assertTrue(response.startswith(b"HTTP/1.1 200"))
+            self.assertEqual(calls, [("93.184.216.34", 443)])
+            self.assertEqual(events[-1]["decision"], "allow")
+            self.assertEqual(events[-1]["host"], "example.com")
+            forward_thread = _egress_threading.Thread(
+                target=host_proxy.forward_bidirectional,
+                args=(proxy_side, upstream),
+                daemon=True,
+            )
+            forward_thread.start()
+            thread = forward_thread
+            client.sendall(b"hello-tunnel")
+            self.assertEqual(_recv_exact(upstream_test, 12), b"hello-tunnel")
+            upstream_test.sendall(b"reply-bytes")
+            self.assertEqual(_recv_exact(client, 11), b"reply-bytes")
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+            if thread is not None:
+                thread.join(timeout=5)
+            try:
+                upstream.close()
+            except Exception:
+                pass
+        self.assertIsNotNone(thread)
+        self.assertFalse(thread.is_alive())
+
+    def test_leftover_after_connect_head_forwarded_upstream(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        try:
+            client.sendall(
+                b"CONNECT example.com:443 HTTP/1.1\r\n\r\nEARLYBYTES"
+            )
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com"],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=lambda event: None,
+            )
+            self.assertIsNotNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 200")
+            )
+            self.assertEqual(_recv_exact(upstream_test, 10), b"EARLYBYTES")
+            upstream.close()
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_denied_connect_403_and_no_upstream_or_dns(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        resolver_calls = []
+        events = []
+        try:
+            client.sendall(b"CONNECT blocked.example.com:443 HTTP/1.1\r\n\r\n")
+
+            def resolver(host, port):
+                resolver_calls.append((host, port))
+                return ["93.184.216.34"]
+
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com"],
+                resolver=resolver,
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            response = _recv_until(client, b"\r\n\r\n")
+            self.assertTrue(response.startswith(b"HTTP/1.1 403"))
+            self.assertEqual(calls, [])
+            self.assertEqual(resolver_calls, [])
+            self.assertEqual(events[-1]["decision"], "deny")
+            self.assertEqual(events[-1]["reason"], "not-allowed")
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_empty_allowlist_denies_all(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        try:
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                [],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=lambda event: None,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 403")
+            )
+            self.assertEqual(calls, [])
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_non_connect_method_gets_405(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        events = []
+        try:
+            client.sendall(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["*"],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 405")
+            )
+            self.assertEqual(events[-1]["reason"], "unsupported-method")
+            self.assertEqual(calls, [])
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_malformed_connect_gets_400(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        events = []
+        try:
+            client.sendall(b"CONNECT example.com HTTP/1.1\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["*"],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 400")
+            )
+            self.assertEqual(events[-1]["reason"], "bad-request")
+            self.assertEqual(calls, [])
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_dns_failure_gets_502(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        events = []
+
+        def resolver(host, port):
+            raise OSError(110, "timed out")
+
+        try:
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com"],
+                resolver=resolver,
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 502")
+            )
+            self.assertEqual(events[-1]["reason"], "dns-failed")
+            self.assertEqual(calls, [])
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_private_dns_answer_denied_before_connect(self):
+        client, proxy_side = self._pair()
+        connector, calls, upstream_test, upstream_proxy = _fake_upstream()
+        events = []
+        try:
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com"],
+                resolver=lambda host, port: ["10.0.0.5"],
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 403")
+            )
+            self.assertEqual(events[-1]["reason"], "non-global-destination")
+            self.assertEqual(calls, [])
+        finally:
+            client.close()
+            upstream_test.close()
+            upstream_proxy.close()
+            proxy_side.close()
+
+    def test_upstream_connect_failure_gets_502(self):
+        client, proxy_side = self._pair()
+        events = []
+
+        def connector(ip, port, timeout):
+            raise OSError(111, "Connection refused")
+
+        try:
+            client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            upstream = host_proxy.handle_proxy_connection(
+                proxy_side,
+                ["example.com"],
+                resolver=lambda host, port: ["93.184.216.34"],
+                connector=connector,
+                logger=events.append,
+            )
+            self.assertIsNone(upstream)
+            self.assertTrue(
+                _recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 502")
+            )
+            self.assertEqual(events[-1]["reason"], "upstream-connect-failed")
+        finally:
+            client.close()
+            proxy_side.close()
+
+    def test_egress_log_file_appends_json_lines(self):
+        with _tempfile.TemporaryDirectory() as td:
+            path = _Path(td) / "egress.log"
+            host_proxy.append_egress_log(
+                str(path),
+                host_proxy.make_log_event("deny", "not-allowed", "x.test", 443, [], 403),
+            )
+            host_proxy.append_egress_log(
+                str(path),
+                host_proxy.make_log_event(
+                    "allow", "allowed", "example.com", 443, ["93.184.216.34"], 200
+                ),
+            )
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            first = _json.loads(lines[0])
+            second = _json.loads(lines[1])
+            self.assertEqual(first["decision"], "deny")
+            self.assertEqual(first["status"], 403)
+            self.assertEqual(second["decision"], "allow")
+            self.assertEqual(second["resolved"], ["93.184.216.34"])
+            self.assertIn("ts", first)
+
+
+class GuestBridgeForwardTests(unittest.TestCase):
+    def test_bridge_constants(self):
+        self.assertEqual(guest_bridge.LISTEN_HOST, "127.0.0.1")
+        self.assertEqual(guest_bridge.LISTEN_PORT, 3128)
+        self.assertEqual(guest_bridge.HOST_CID, 2)
+        self.assertEqual(guest_bridge.HOST_PORT, 3128)
+
+    def test_bridge_pumps_both_directions(self):
+        client_end, bridge_client = _egress_socket.socketpair()
+        host_end, bridge_host = _egress_socket.socketpair()
+        client_end.settimeout(5)
+        host_end.settimeout(5)
+        thread = _egress_threading.Thread(
+            target=guest_bridge.handle_client,
+            args=(bridge_client, lambda: bridge_host),
+            daemon=True,
+        )
+        thread.start()
+        try:
+            request = b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"
+            client_end.sendall(request)
+            self.assertEqual(_recv_exact(host_end, len(request)), request)
+            response = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            host_end.sendall(response)
+            self.assertEqual(_recv_exact(client_end, len(response)), response)
+        finally:
+            client_end.close()
+            host_end.close()
+            thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+
+    def test_bridge_vsock_failure_closes_client(self):
+        client_end, bridge_client = _egress_socket.socketpair()
+        client_end.settimeout(5)
+
+        def failing_connect():
+            raise OSError(111, "Connection refused")
+
+        try:
+            guest_bridge.handle_client(bridge_client, failing_connect)
+            self.assertEqual(client_end.recv(1), b"")
+        finally:
+            client_end.close()
+
+
+class EgressWiringShapeTests(unittest.TestCase):
+    def test_guest_and_launcher_and_schema_wiring(self):
+        root = _Path(__file__).resolve().parent.parent
+        guest_text = (root / "shared" / "task-guest.nix").read_text(encoding="utf-8")
+        launcher_text = (root / "pkgs" / "oikos-run-task.nix").read_text(encoding="utf-8")
+        schema = _json.loads(
+            (root / "formal" / "runtime-spec.schema.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("microvm.vsock.cid = 3;", guest_text)
+        self.assertIn("oikos-guest-bridge.py", guest_text)
+        self.assertIn("oikos-guest-bridge.py", guest_text)
+        self.assertIn("pkgs.python3", guest_text)
+        self.assertIn("egressAllow", launcher_text)
+        self.assertIn("oikos-host-proxy", launcher_text)
+        self.assertIn("notify.vsock_3128", launcher_text)
+        self.assertIn("egress.log", launcher_text)
+        props = schema["$defs"]["runtimeSpec"]["properties"]
+        self.assertIn("egressAllow", props)
+        self.assertEqual(props["egressAllow"]["type"], "array")
+        self.assertEqual(props["egressAllow"]["items"]["type"], "string")
+        self.assertNotIn(
+            "egressAllow", schema["$defs"]["runtimeSpec"]["required"]
+        )
 
 
 if __name__ == "__main__":
