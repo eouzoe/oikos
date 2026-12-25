@@ -129,7 +129,7 @@ in
       jq=${pkgs.jq}/bin/jq
       coreutils=${pkgs.coreutils}/bin
       runuser_bin=${pkgs.util-linux}/bin/runuser
-      max_output_bytes=${toString maxOutputBytes}
+      max_output_bytes=''${OIKOS_MAX_OUTPUT_BYTES:-${toString maxOutputBytes}}
       fail_spec() {
         echo "oikos-task: runtime spec invalid: $1" >&2
         "$coreutils/rm" -f "$out_root/.oikos-status" "$out_root/.oikos-output.log"
@@ -155,6 +155,7 @@ in
       check_string command
       check_string account
       check_positive_int timeout_seconds
+      "$jq" -e 'getpath(["timeout_seconds"]) <= 3600' "$spec" > /dev/null 2>&1 || fail_spec "timeout_seconds must be <= 3600"
       check_positive_int vcpu
       check_positive_int mem_mib
       [ "$("$jq" -r '.workspace' "$spec")" = "/workspace" ] || fail_spec "workspace must be /workspace"
@@ -276,13 +277,33 @@ in
           out_bytes=$("$coreutils/stat" -c %s "$out_root/.oikos-output.log")
         fi
       }
+      append_truncation_marker() {
+        discarded_bytes=$("$coreutils/cat" "$1" 2>/dev/null || printf '0')
+        if [ "$discarded_bytes" -gt 0 ] 2>/dev/null; then
+          marker_text="[oikos-task: output truncated]"
+          room=$((max_output_bytes - out_bytes))
+          if [ "$room" -ge 32 ]; then
+            printf '\n%s\n' "$marker_text" >> "$out_root/.oikos-output.log"
+            out_bytes=$("$coreutils/stat" -c %s "$out_root/.oikos-output.log")
+          fi
+        fi
+      }
       run_as_task() {
         step_index="$1"
         step_command="$2"
+        capture_file="$3"
+        rc_file="$4"
+        discard_file="$5"
+        remaining=$((max_output_bytes - out_bytes))
+        if [ "$remaining" -lt 0 ]; then remaining=0; fi
+        capture_limit=0
+        if [ "$remaining" -gt 64 ]; then capture_limit=$((remaining - 64)); fi
+        printf '0' > "$rc_file"
+        printf '0' > "$discard_file"
         if [ -n "$proxy_url" ]; then
-          PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url" http_proxy="$proxy_url" https_proxy="$proxy_url" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+          { PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" HTTP_PROXY="$proxy_url" HTTPS_PROXY="$proxy_url" http_proxy="$proxy_url" https_proxy="$proxy_url" NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"; step_status=$?; printf '%s' "$step_status" > "$rc_file"; } 2>&1 | { "$coreutils/head" -c "$capture_limit" > "$capture_file"; discarded_bytes=$("$coreutils/cat" | "$coreutils/wc" -c | "$coreutils/tr" -d ' '); printf '%s' "$discarded_bytes" > "$discard_file"; }
         else
-          PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"
+          { PATH="/run/current-system/sw/bin:$PATH" "$runuser_bin" -u task -- "$coreutils/env" OIKOS_RUN_ID="$run_id" OIKOS_STEP_INDEX="$step_index" OIKOS_MACHINE_ID="$machine_id_value" OIKOS_HOSTNAME="$hostname_value" "$coreutils/timeout" "$timeout_seconds" /bin/sh -c "$step_command"; step_status=$?; printf '%s' "$step_status" > "$rc_file"; } 2>&1 | { "$coreutils/head" -c "$capture_limit" > "$capture_file"; discarded_bytes=$("$coreutils/cat" | "$coreutils/wc" -c | "$coreutils/tr" -d ' '); printf '%s' "$discarded_bytes" > "$discard_file"; }
         fi
       }
       prepare_secrets_mount() {
@@ -301,12 +322,17 @@ in
       export OIKOS_RUN_ID="$run_id"
       if [ "$steps_json" = "null" ]; then
         tmp_out=$("$coreutils/mktemp")
+        tmp_rc=$("$coreutils/mktemp")
+        tmp_discard=$("$coreutils/mktemp")
         set +e
-        run_as_task -1 "$task_command" > "$tmp_out" 2>&1
-        rc=$?
+        run_as_task -1 "$task_command" "$tmp_out" "$tmp_rc" "$tmp_discard"
+        run_status=$?
         set -e
+        rc=$("$coreutils/cat" "$tmp_rc")
+        if [ -z "$rc" ]; then rc="$run_status"; fi
         append_output "$tmp_out"
-        "$coreutils/rm" -f "$tmp_out"
+        append_truncation_marker "$tmp_discard"
+        "$coreutils/rm" -f "$tmp_out" "$tmp_rc" "$tmp_discard"
         if [ "$rc" -ne 0 ]; then outcome_phase=failed; outcome_rc="$rc"; fi
       else
         if [ -n "$pause_after" ]; then
@@ -325,12 +351,17 @@ in
           fi
           step_command=$("$jq" -r --argjson idx "$step_index" '.steps[$idx]' "$spec")
           tmp_out=$("$coreutils/mktemp")
+          tmp_rc=$("$coreutils/mktemp")
+          tmp_discard=$("$coreutils/mktemp")
           set +e
-          run_as_task "$step_index" "$step_command" > "$tmp_out" 2>&1
-          rc=$?
+          run_as_task "$step_index" "$step_command" "$tmp_out" "$tmp_rc" "$tmp_discard"
+          run_status=$?
           set -e
+          rc=$("$coreutils/cat" "$tmp_rc")
+          if [ -z "$rc" ]; then rc="$run_status"; fi
           append_output "$tmp_out"
-          "$coreutils/rm" -f "$tmp_out"
+          append_truncation_marker "$tmp_discard"
+          "$coreutils/rm" -f "$tmp_out" "$tmp_rc" "$tmp_discard"
           if [ "$rc" -ne 0 ]; then
             outcome_phase=failed
             outcome_rc="$rc"
