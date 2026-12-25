@@ -639,7 +639,7 @@ def _load_guest_script():
 
 @unittest.skipUnless(_GUEST_DEPS_OK, _GUEST_SKIP_REASON)
 class GuestScriptStateStepsTests(unittest.TestCase):
-    def _run_guest(self, workspace, outdir, spec, state=None, expected_rc=0):
+    def _run_guest(self, workspace, outdir, spec, state=None, expected_rc=0, output_cap=None):
         (workspace / "runtime-spec.json").write_text(
             _guest_json.dumps(spec), encoding="utf-8"
         )
@@ -648,13 +648,16 @@ class GuestScriptStateStepsTests(unittest.TestCase):
                 _guest_json.dumps(state), encoding="utf-8"
             )
         script_path = workspace.parent / "guest-script.sh"
-        script_path.write_text(_load_guest_script(), encoding="utf-8")
+        script_text = _load_guest_script()
+        script_path.write_text(script_text, encoding="utf-8")
         env = {
             "PATH": os.environ.get("PATH", ""),
             "OIKOS_SPEC_PATH": str(workspace / "runtime-spec.json"),
             "OIKOS_WORKSPACE_ROOT": str(workspace),
             "OIKOS_OUT_ROOT": str(outdir),
         }
+        if output_cap is not None:
+            env["OIKOS_MAX_OUTPUT_BYTES"] = str(output_cap)
         proc = _guest_subprocess.run(
             ["/bin/sh", str(script_path)],
             cwd=str(workspace),
@@ -840,6 +843,68 @@ class GuestScriptStateStepsTests(unittest.TestCase):
                     )
                     self.assertIn("egressAllow", proc.stderr)
                     self.assertEqual(self._status(out), "65")
+
+    def test_timeout_seconds_above_cap_fails_65(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            proc = self._run_guest(
+                ws, out, self._spec(timeout_seconds=3601), expected_rc=65
+            )
+            self.assertIn("timeout_seconds", proc.stderr)
+            self.assertEqual(self._status(out), "65")
+
+    def test_timeout_seconds_at_cap_allowed(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            self._run_guest(
+                ws, out, self._spec(timeout_seconds=3600, command="echo cap-ok")
+            )
+            self.assertEqual(self._out_lines(out), ["cap-ok"])
+            self.assertEqual(self._status(out), "0")
+
+    def test_stderr_captured_into_output_log(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            command = "printf 'out-line\\n'; printf 'err-line\\n' >&2"
+            self._run_guest(ws, out, self._spec(command=command))
+            self.assertEqual(sorted(self._out_lines(out)), ["err-line", "out-line"])
+            self.assertEqual(self._status(out), "0")
+
+    def test_multi_step_output_cumulative_cap_via_env_param(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            steps = [
+                "python3 -c \"import sys; sys.stdout.write('a' * 600)\"",
+                "python3 -c \"import sys; sys.stdout.write('b' * 600)\"",
+                "echo should-not-run-past-cap",
+            ]
+            self._run_guest(ws, out, self._spec(steps=steps), output_cap=1024)
+            data = (out / ".oikos-output.log").read_bytes()
+            self.assertLessEqual(len(data), 1024)
+            self.assertTrue(data.startswith(b"a" * 600))
+            self.assertNotIn(b"should-not-run-past-cap", data[:1024])
+
+    def test_output_truncated_during_execution_is_bounded_and_marked(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            ws, out = base / "ws", base / "out"
+            ws.mkdir(); out.mkdir()
+            command = "python3 -c \"import sys; sys.stdout.write('x' * 20000)\""
+            self._run_guest(
+                ws, out, self._spec(command=command), output_cap=1024
+            )
+            data = (out / ".oikos-output.log").read_bytes()
+            self.assertLessEqual(len(data), 1024)
+            self.assertIn(b"oikos-task: output truncated", data)
+            self.assertEqual(self._status(out), "0")
 
 
 import json as _json
@@ -1062,6 +1127,250 @@ class BundleVerifyTests(unittest.TestCase):
             pack.write_bytes(bytes(data))
             with self.assertRaises((bundle.IntegrityError, bundle.BundleError)):
                 bundle.restore(copy_dir, base / "dest")
+
+
+@unittest.skipUnless(_HAS_BUNDLE_DEPS, _BUNDLE_SKIP_REASON)
+class BundleSecurityTests(unittest.TestCase):
+    def _sealed(self, base, files=None):
+        src, bundle_dir = base / "src", base / "bundle"
+        src.mkdir()
+        if files is None:
+            files = {"f.txt": "payload\n", "sub/g.txt": "nested\n"}
+        for rel, data in files.items():
+            target = src / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(data, bytes):
+                target.write_bytes(data)
+            else:
+                target.write_text(data, encoding="utf-8")
+        manifest = bundle.seal(src, bundle_dir, version_refs=["ref-a"])
+        return src, bundle_dir, manifest
+
+    def _rewrite_manifest(self, bundle_dir, mutate):
+        mpath = bundle_dir / "manifest.json"
+        manifest = _json.loads(mpath.read_text(encoding="utf-8"))
+        mutate(manifest)
+        mpath.write_text(
+            _json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return manifest
+
+    def test_restore_rejects_traversal_and_absolute_paths(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, _manifest = self._sealed(base)
+            for index, evil_path in enumerate(
+                ["../evil.txt", str(base / "evil-abs.txt")]
+            ):
+                copy_dir = base / f"copy{index}"
+                _shutil.copytree(bundle_dir, copy_dir)
+
+                def mutate(manifest, evil_path=evil_path):
+                    manifest["files"][0]["path"] = evil_path
+
+                self._rewrite_manifest(copy_dir, mutate)
+                dest = base / f"dest{index}"
+                with self.assertRaises(bundle.BundleError):
+                    bundle.restore(
+                        copy_dir, dest, expected_version_refs=["ref-a"]
+                    )
+                self.assertFalse(dest.exists())
+            self.assertFalse((base / "evil.txt").exists())
+            self.assertFalse((base / "evil-abs.txt").exists())
+
+    def test_restore_rejects_escaping_symlink_target(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, _manifest = self._sealed(base)
+            copy_dir = base / "copy"
+            _shutil.copytree(bundle_dir, copy_dir)
+
+            def mutate(manifest):
+                manifest["files"].append(
+                    {
+                        "path": "link-out",
+                        "type": "symlink",
+                        "target": "../outside.txt",
+                    }
+                )
+
+            self._rewrite_manifest(copy_dir, mutate)
+            dest = base / "dest"
+            with self.assertRaises(bundle.BundleError):
+                bundle.restore(copy_dir, dest, expected_version_refs=["ref-a"])
+            self.assertFalse(dest.exists())
+            self.assertFalse((base / "outside.txt").exists())
+
+    def test_seal_rejects_escaping_symlink(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            src = base / "src"
+            src.mkdir()
+            (src / "f.txt").write_text("payload\n", encoding="utf-8")
+            (base / "outside.txt").write_text("outside\n", encoding="utf-8")
+            os.symlink("../outside.txt", src / "link")
+            with self.assertRaises(bundle.BundleError):
+                bundle.seal(src, base / "bundle", version_refs=["ref-a"])
+
+    def test_restore_sanitizes_setuid_and_writable_mode(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            src, bundle_dir = base / "src", base / "bundle"
+            src.mkdir()
+            (src / "f.txt").write_text("payload\n", encoding="utf-8")
+            os.chmod(src / "f.txt", 0o4777)
+            bundle.seal(src, bundle_dir, version_refs=["ref-a"])
+            dest = base / "dest"
+            bundle.restore(bundle_dir, dest, expected_version_refs=["ref-a"])
+            self.assertEqual(os.stat(dest / "f.txt").st_mode & 0o7777, 0o755)
+
+    def test_verify_rejects_tampered_pack_and_content(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, _manifest = self._sealed(base)
+            copy_dir = base / "copy"
+            _shutil.copytree(bundle_dir, copy_dir)
+            pack = copy_dir / "pack.zst"
+            data = bytearray(pack.read_bytes())
+            data[20] ^= 0xFF
+            pack.write_bytes(bytes(data))
+            with self.assertRaises(bundle.IntegrityError):
+                bundle.verify(copy_dir, ["ref-a"])
+
+            def mutate(manifest):
+                manifest["pack"]["pack_blake3"] = bundle.blake3_hex(pack.read_bytes())
+
+            self._rewrite_manifest(copy_dir, mutate)
+            with self.assertRaises(bundle.IntegrityError):
+                bundle.verify(copy_dir, ["ref-a"])
+
+    def test_seek_table_and_chunk_bounds_reject_oversized_claims(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, manifest = self._sealed(base)
+            pack = bundle_dir / "pack.zst"
+            entries = bundle.read_seek_table(pack)
+            original = pack.read_bytes()
+            forged_frames = base / "forged-frames.zst"
+            data = bytearray(original)
+            data[-9:-5] = (2**32 - 1).to_bytes(4, "little")
+            forged_frames.write_bytes(bytes(data))
+            with self.assertRaises(bundle.BundleError):
+                bundle.read_seek_table(forged_frames)
+            forged_dsize = base / "forged-dsize.zst"
+            data = bytearray(original)
+            seek_start = len(data) - (8 + 8 * len(entries) + 9)
+            dsize_at = seek_start + 12
+            data[dsize_at : dsize_at + 4] = (2**32 - 1).to_bytes(4, "little")
+            forged_dsize.write_bytes(bytes(data))
+            with self.assertRaises(bundle.BundleError):
+                bundle.read_seek_table(forged_dsize)
+            copy_dir = base / "copy"
+            _shutil.copytree(bundle_dir, copy_dir)
+
+            def mutate(manifest_doc):
+                manifest_doc["chunks"][0]["size"] = 2**31
+
+            self._rewrite_manifest(copy_dir, mutate)
+            with self.assertRaises((bundle.BundleError, bundle.IntegrityError)):
+                bundle.restore(copy_dir, base / "dest", expected_version_refs=["ref-a"])
+            copy_over_algo = base / "copy-over-algo"
+            _shutil.copytree(bundle_dir, copy_over_algo)
+
+            def mutate_over_algo(manifest_doc):
+                manifest_doc["chunks"][0]["size"] = manifest_doc["algo"]["max_chunk"] + 1
+
+            self._rewrite_manifest(copy_over_algo, mutate_over_algo)
+            with self.assertRaises((bundle.BundleError, bundle.IntegrityError)):
+                bundle.verify(copy_over_algo, ["ref-a"])
+            self.assertEqual(manifest["pack"]["frame_count"], len(entries))
+
+    def test_seal_rejects_renamed_credential_content_and_hardlink(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            src = base / "src"
+            src.mkdir()
+            (src / "innocent.txt").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n", encoding="utf-8")
+            with self.assertRaises(bundle.BundleError):
+                bundle.seal(src, base / "b1", version_refs=["ref-a"])
+            src2 = base / "src2"
+            src2.mkdir()
+            (src2 / "orig.txt").write_text("payload\n", encoding="utf-8")
+            os.link(src2 / "orig.txt", src2 / "alias.txt")
+            with self.assertRaises(bundle.BundleError):
+                bundle.seal(src2, base / "b2", version_refs=["ref-a"])
+
+    def test_restore_rejects_symlink_chain_escaping_root(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, _manifest = self._sealed(base)
+            copy_dir = base / "copy"
+            _shutil.copytree(bundle_dir, copy_dir)
+
+            def mutate(manifest):
+                manifest["files"].extend([
+                    {"path": "chain-a", "type": "symlink", "target": "chain-b"},
+                    {"path": "chain-b", "type": "symlink", "target": "../outside.txt"},
+                ])
+
+            self._rewrite_manifest(copy_dir, mutate)
+            with self.assertRaises(bundle.BundleError):
+                bundle.restore(copy_dir, base / "dest", expected_version_refs=["ref-a"])
+            self.assertFalse((base / "dest").exists())
+
+    def test_seal_excludes_credential_files_and_records_them(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            src, bundle_dir = base / "src", base / "bundle"
+            src.mkdir()
+            (src / "keep.txt").write_text("keep\n", encoding="utf-8")
+            secrets = {
+                "creds/claude-credentials.json": b"creds-secret-bytes\n",
+                "creds/plain.txt": b"plain-secret-bytes\n",
+                ".credentials.json": b"dot-secret-bytes\n",
+                "my-credential-note.txt": b"note-secret-bytes\n",
+                "ssh_host_rsa_key": b"ssh-secret-bytes\n",
+            }
+            for rel, data in secrets.items():
+                target = src / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            manifest = bundle.seal(src, bundle_dir, version_refs=["ref-a"])
+            excluded = manifest["excluded_credentials"]
+            for rel in secrets:
+                self.assertIn(rel, excluded)
+            self.assertEqual(manifest["stats"]["file_count"], 1)
+            manifest_blob = _json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+            pack_bytes = (bundle_dir / "pack.zst").read_bytes()
+            for data in secrets.values():
+                digest = bundle.blake3_hex(data).encode("ascii")
+                self.assertNotIn(digest, manifest_blob)
+                self.assertNotIn(digest, pack_bytes)
+            dest = base / "dest"
+            bundle.restore(bundle_dir, dest, expected_version_refs=["ref-a"])
+            self.assertTrue((dest / "keep.txt").is_file())
+            self.assertFalse((dest / "creds" / "claude-credentials.json").exists())
+            self.assertFalse((dest / ".credentials.json").exists())
+
+    def test_pack_filename_must_be_plain_basename(self):
+        with _tempfile.TemporaryDirectory() as td:
+            base = _Path(td)
+            _src, bundle_dir, _manifest = self._sealed(base)
+            for index, bad_name in enumerate(["../pack.zst", "sub/pack.zst", "/tmp/pack.zst"]):
+                copy_dir = base / f"copy{index}"
+                _shutil.copytree(bundle_dir, copy_dir)
+
+                def mutate(manifest, bad_name=bad_name):
+                    manifest["pack"]["filename"] = bad_name
+
+                self._rewrite_manifest(copy_dir, mutate)
+                with self.assertRaises(bundle.BundleError):
+                    bundle.verify(copy_dir, ["ref-a"])
+                dest = base / f"dest{index}"
+                with self.assertRaises(bundle.BundleError):
+                    bundle.restore(copy_dir, dest, expected_version_refs=["ref-a"])
+                self.assertFalse(dest.exists())
 
 
 @unittest.skipUnless(_HAS_BUNDLE_DEPS, _BUNDLE_SKIP_REASON)
@@ -1670,6 +1979,145 @@ class EgressHandlerSocketpairTests(unittest.TestCase):
             self.assertIn("ts", first)
 
 
+class HostProxyLimitAndSocketTests(unittest.TestCase):
+    def test_idle_timeout_inf_clamped_not_crash(self):
+        import math as _math
+        self.assertEqual(host_proxy.normalize_idle_timeout(_math.inf), float(host_proxy.MAX_LIFETIME_SECONDS))
+        self.assertEqual(host_proxy.normalize_idle_timeout(999999), float(host_proxy.MAX_LIFETIME_SECONDS))
+        with self.assertRaises(ValueError):
+            host_proxy.normalize_idle_timeout(0)
+
+    def test_serve_thread_start_failure_releases_semaphore_slot(self):
+        with _tempfile.TemporaryDirectory() as td:
+            path = str(_Path(td) / "notify.vsock_3128")
+            listener = host_proxy.make_unix_listener(path)
+            stop_event = _egress_threading.Event()
+            original_thread = host_proxy.threading.Thread
+            attempts = {"n": 0}
+
+            class FlakyThread(original_thread):
+                def start(self):
+                    if getattr(self, "_target", None) is host_proxy._run_serve_connection:
+                        attempts["n"] += 1
+                        if attempts["n"] == 1:
+                            raise RuntimeError("start failed")
+                    return super().start()
+
+            connector, _calls, upstream_test, upstream_proxy = _fake_upstream()
+            host_proxy.threading.Thread = FlakyThread
+            thread = _egress_threading.Thread(
+                target=host_proxy.serve,
+                args=(listener, ["example.com"]),
+                kwargs={"resolver": lambda host, port: ["93.184.216.34"], "connector": connector, "logger": lambda e: None, "timeout": 5, "idle_timeout": 30, "stop_event": stop_event, "max_connections": 1},
+                daemon=True,
+            )
+            thread.start()
+            try:
+                first = _egress_socket.socket(_egress_socket.AF_UNIX, _egress_socket.SOCK_STREAM)
+                first.settimeout(5)
+                first.connect(path)
+                self.assertEqual(first.recv(16), b"")
+                first.close()
+                host_proxy.threading.Thread = original_thread
+                client = _egress_socket.socket(_egress_socket.AF_UNIX, _egress_socket.SOCK_STREAM)
+                client.settimeout(5)
+                client.connect(path)
+                client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+                self.assertTrue(_recv_until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 200"))
+                client.close()
+            finally:
+                host_proxy.threading.Thread = original_thread
+                stop_event.set()
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                listener.close()
+                upstream_test.close()
+                upstream_proxy.close()
+
+
+    def test_unix_socket_mode_is_0600(self):
+        with _tempfile.TemporaryDirectory() as td:
+            path = str(_Path(td) / "proxy.sock")
+            listener = host_proxy.make_unix_listener(path)
+            try:
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            finally:
+                listener.close()
+
+    def test_forward_bidirectional_idle_timeout_closes(self):
+        left_client, left = _egress_socket.socketpair()
+        right, right_client = _egress_socket.socketpair()
+        thread = _egress_threading.Thread(
+            target=host_proxy.forward_bidirectional,
+            args=(left, right, 1),
+            daemon=True,
+        )
+        thread.start()
+        try:
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+        finally:
+            left_client.close()
+            right_client.close()
+            left.close()
+            right.close()
+
+    def test_serve_rejects_beyond_connection_cap_and_logs(self):
+        with _tempfile.TemporaryDirectory() as td:
+            path = str(_Path(td) / "notify.vsock_3128")
+            listener = host_proxy.make_unix_listener(path)
+            events = []
+            connector, _calls, upstream_test, upstream_proxy = _fake_upstream()
+            stop_event = _egress_threading.Event()
+            thread = _egress_threading.Thread(
+                target=host_proxy.serve,
+                args=(listener, ["example.com"]),
+                kwargs={
+                    "resolver": lambda host, port: ["93.184.216.34"],
+                    "connector": connector,
+                    "logger": events.append,
+                    "timeout": 5,
+                    "idle_timeout": 30,
+                    "stop_event": stop_event,
+                    "max_connections": 1,
+                },
+                daemon=True,
+            )
+            thread.start()
+            client1 = _egress_socket.socket(_egress_socket.AF_UNIX, _egress_socket.SOCK_STREAM)
+            client2 = _egress_socket.socket(_egress_socket.AF_UNIX, _egress_socket.SOCK_STREAM)
+            try:
+                client1.settimeout(5)
+                client1.connect(path)
+                client1.sendall(
+                    b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+                )
+                self.assertTrue(
+                    _recv_until(client1, b"\r\n\r\n").startswith(b"HTTP/1.1 200")
+                )
+                client2.settimeout(5)
+                client2.connect(path)
+                client2.sendall(
+                    b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+                )
+                try:
+                    rejected = client2.recv(4096)
+                except ConnectionResetError:
+                    rejected = b""
+                self.assertEqual(rejected, b"")
+                self.assertTrue(
+                    any(event.get("reason") == "connection-limit" for event in events)
+                )
+            finally:
+                client1.close()
+                client2.close()
+                stop_event.set()
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                upstream_test.close()
+                upstream_proxy.close()
+
+
 class GuestBridgeForwardTests(unittest.TestCase):
     def test_bridge_constants(self):
         self.assertEqual(guest_bridge.LISTEN_HOST, "127.0.0.1")
@@ -1738,6 +2186,20 @@ class EgressWiringShapeTests(unittest.TestCase):
         self.assertNotIn(
             "egressAllow", schema["$defs"]["runtimeSpec"]["required"]
         )
+
+
+class CiCheckTokenScopeTests(unittest.TestCase):
+    def test_check_job_token_only_in_push_steps(self):
+        root = _Path(__file__).resolve().parent.parent
+        text = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = text.index("\n  check:\n")
+        end = text.index("\n  perf:\n", start)
+        segment = text[start:end]
+        self.assertNotIn("env.CACHIX_AUTH_TOKEN", segment)
+        self.assertNotIn("\n    env:\n      CACHIX_AUTH_TOKEN", segment)
+        self.assertIn("if: github.event_name == 'push'", segment)
+        push_segment = segment[segment.index("- name: Push closures") :]
+        self.assertIn("CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}", push_segment)
 
 
 if __name__ == "__main__":

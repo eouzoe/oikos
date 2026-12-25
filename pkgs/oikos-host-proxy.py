@@ -1,5 +1,7 @@
 import argparse
 import ipaddress
+import math
+import time
 import json
 import os
 import socket
@@ -11,7 +13,23 @@ from datetime import datetime, timezone
 DEFAULT_PORT = 3128
 BUFFER_SIZE = 65536
 MAX_HEAD_BYTES = 65536
+MAX_CONNECTIONS = 64
+IDLE_TIMEOUT_SECONDS = 60
+MAX_LIFETIME_SECONDS = 3600
 LOG_LOCK = threading.Lock()
+
+
+def normalize_idle_timeout(value, max_lifetime=MAX_LIFETIME_SECONDS):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("idle timeout must be numeric")
+    if math.isnan(value):
+        raise ValueError("idle timeout must not be nan")
+    if math.isinf(value):
+        print("oikos-host-proxy: idle timeout inf clamped to max lifetime", file=sys.stderr, flush=True)
+        return float(max_lifetime)
+    if value <= 0:
+        raise ValueError("idle timeout must be positive")
+    return min(float(value), float(max_lifetime))
 
 
 class BadRequestError(ValueError):
@@ -288,7 +306,7 @@ def send_status(client, status):
         return False
 
 
-def handle_proxy_connection(client, allowlist, resolver=None, connector=None, logger=None, timeout=10):
+def handle_proxy_connection(client, allowlist, resolver=None, connector=None, logger=None, timeout=10, idle_timeout=IDLE_TIMEOUT_SECONDS):
     if resolver is None:
         resolver = resolve_host
     if connector is None:
@@ -372,17 +390,27 @@ def handle_proxy_connection(client, allowlist, resolver=None, connector=None, lo
                 pass
             return None
     try:
-        client.settimeout(None)
-        upstream.settimeout(None)
+        client.settimeout(idle_timeout)
+        upstream.settimeout(idle_timeout)
     except OSError:
         pass
     return upstream
 
 
-def forward_bidirectional(left, right):
+def forward_bidirectional(left, right, idle_timeout=IDLE_TIMEOUT_SECONDS, max_lifetime=MAX_LIFETIME_SECONDS, clock=time.monotonic):
+    idle_timeout = normalize_idle_timeout(idle_timeout, max_lifetime)
+    deadline = clock() + float(max_lifetime)
+
     def pump(source, destination):
         try:
             while True:
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    break
+                try:
+                    source.settimeout(min(idle_timeout, remaining))
+                except OSError:
+                    pass
                 data = source.recv(BUFFER_SIZE)
                 if not data:
                     break
@@ -403,12 +431,13 @@ def forward_bidirectional(left, right):
     second.join()
 
 
-def serve_connection(client, allowlist, resolver=None, connector=None, logger=None, timeout=10):
+def serve_connection(client, allowlist, resolver=None, connector=None, logger=None, timeout=10, idle_timeout=IDLE_TIMEOUT_SECONDS, max_lifetime=MAX_LIFETIME_SECONDS):
+    idle_timeout = normalize_idle_timeout(idle_timeout, max_lifetime)
     upstream = None
     try:
-        upstream = handle_proxy_connection(client, allowlist, resolver, connector, logger, timeout)
+        upstream = handle_proxy_connection(client, allowlist, resolver, connector, logger, timeout, idle_timeout)
         if upstream is not None:
-            forward_bidirectional(client, upstream)
+            forward_bidirectional(client, upstream, idle_timeout, max_lifetime)
     except OSError:
         pass
     finally:
@@ -433,9 +462,13 @@ def make_unix_listener(path):
         os.unlink(path)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        listener.bind(path)
-        listener.listen(64)
-        os.chmod(path, 0o666)
+        old_umask = os.umask(0o077)
+        try:
+            listener.bind(path)
+            listener.listen(64)
+        finally:
+            os.umask(old_umask)
+        os.chmod(path, 0o600)
         listener.settimeout(0.5)
         return listener
     except BaseException:
@@ -470,7 +503,16 @@ def make_vsock_listener(port):
         raise
 
 
-def serve(listener, allowlist, resolver=None, connector=None, logger=None, timeout=10, stop_event=None, listen_path=None):
+def _run_serve_connection(client, allowlist, resolver, connector, logger, timeout, idle_timeout, semaphore, max_lifetime=MAX_LIFETIME_SECONDS):
+    try:
+        serve_connection(client, allowlist, resolver, connector, logger, timeout, idle_timeout, max_lifetime)
+    finally:
+        semaphore.release()
+
+
+def serve(listener, allowlist, resolver=None, connector=None, logger=None, timeout=10, stop_event=None, listen_path=None, max_connections=MAX_CONNECTIONS, idle_timeout=IDLE_TIMEOUT_SECONDS, max_lifetime=MAX_LIFETIME_SECONDS):
+    idle_timeout = normalize_idle_timeout(idle_timeout, max_lifetime)
+    semaphore = threading.Semaphore(max_connections)
     try:
         while stop_event is None or not stop_event.is_set():
             try:
@@ -483,12 +525,30 @@ def serve(listener, allowlist, resolver=None, connector=None, logger=None, timeo
                 if stop_event is not None and stop_event.is_set():
                     break
                 raise
+            if not semaphore.acquire(blocking=False):
+                print("oikos-host-proxy: connection limit reached; rejecting connection", file=sys.stderr, flush=True)
+                if logger is not None:
+                    logger(make_log_event("deny", "connection-limit", "", 0, [], 503))
+                try:
+                    client.close()
+                except OSError:
+                    pass
+                continue
             thread = threading.Thread(
-                target=serve_connection,
-                args=(client, allowlist, resolver, connector, logger, timeout),
+                target=_run_serve_connection,
+                args=(client, allowlist, resolver, connector, logger, timeout, idle_timeout, semaphore, max_lifetime),
                 daemon=True,
             )
-            thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                semaphore.release()
+                try:
+                    client.close()
+                except OSError:
+                    pass
+                print("oikos-host-proxy: failed to start connection thread; released semaphore", file=sys.stderr, flush=True)
+                continue
     finally:
         try:
             listener.close()
@@ -584,12 +644,17 @@ def main(argv=None):
     parser.add_argument("--runtime-spec", default=None)
     parser.add_argument("--log-file", default=None)
     parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--max-connections", type=int, default=MAX_CONNECTIONS)
+    parser.add_argument("--idle-timeout", type=float, default=IDLE_TIMEOUT_SECONDS)
     args = parser.parse_args(argv)
     if not args.uds_base and not args.vsock_listen:
         parser.error("one of --uds-base or --vsock-listen is required")
     try:
         allowlist = load_allowlist(args.runtime_spec, args.egress_allow_json, args.allow)
         check_port_value(args.port)
+        if isinstance(args.max_connections, bool) or not isinstance(args.max_connections, int) or args.max_connections < 1:
+            raise ValueError("max-connections must be a positive int")
+        args.idle_timeout = normalize_idle_timeout(args.idle_timeout)
     except (ValueError, TypeError, OSError) as exc:
         print("oikos-host-proxy: invalid configuration: " + str(exc), file=sys.stderr, flush=True)
         return 2
@@ -608,7 +673,7 @@ def main(argv=None):
         else:
             listener = make_vsock_listener(args.port)
             print("oikos-host-proxy: listening on vsock port " + str(args.port), file=sys.stderr, flush=True)
-        serve(listener, allowlist, None, None, logger, args.timeout, None, listen_path)
+        serve(listener, allowlist, None, None, logger, args.timeout, None, listen_path, args.max_connections, args.idle_timeout)
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError) as exc:

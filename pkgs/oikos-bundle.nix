@@ -48,6 +48,7 @@ let
     import os
     import struct
     import sys
+    import tempfile
     import zstandard as zstd_mod
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
@@ -82,6 +83,9 @@ let
     _PACK_NAME = "pack.zst"
     _MANIFEST_NAME = "manifest.json"
     _FORMAT = "oikos-bundle/1"
+    _MAX_SEEK_FRAMES = 4194304
+    _MAX_FRAME_BYTES = 256 * 1024 * 1024
+    _MAX_CHUNK_BYTES = 256 * 1024 * 1024
 
     _PLAINTEXT_CREDENTIAL_FIELDS = frozenset(
         {"plaintext_credential", "password_plaintext", "token_plaintext"}
@@ -246,6 +250,8 @@ let
             num_frames, descriptor, magic = struct.unpack("<I", footer[:4])[0], footer[4], struct.unpack("<I", footer[5:])[0]
             if magic != _SEEKABLE_MAGIC:
                 raise BundleError("seekable magic 不符（尾端 footer 損壞）")
+            if num_frames > _MAX_SEEK_FRAMES:
+                raise BundleError("seek table 條目數超過上限")
             entry_size = 12 if descriptor & 0x80 else 8
             table_total = 8 + entry_size * num_frames + 9
             seek_start = size - table_total
@@ -261,6 +267,8 @@ let
             offset = 0
             for _ in range(num_frames):
                 vals = struct.unpack(dtype, f.read(entry_size))
+                if vals[0] > _MAX_FRAME_BYTES or vals[1] > _MAX_FRAME_BYTES:
+                    raise BundleError("seek table frame 大小超過上限")
                 entries.append((offset, vals[0], vals[1]))
                 offset += vals[0]
             if offset != seek_start:
@@ -270,6 +278,10 @@ let
 
     def _read_frame(fd: int, entry: tuple[int, int, int]) -> bytes:
         offset, csize, _dsize = entry
+        if csize > _MAX_FRAME_BYTES:
+            raise BundleError("frame 大小超過上限")
+        if offset < 0 or csize < 0 or offset + csize > os.fstat(fd).st_size:
+            raise BundleError("frame 超出檔案範圍")
         data = os.pread(fd, csize, offset)
         if len(data) != csize:
             raise BundleError("讀取 frame 時檔案提前結束")
@@ -278,6 +290,8 @@ let
 
     def _decompress_frame(item: tuple[str, bytes, int]) -> tuple[str, bytes]:
         digest, frame, dsize = item
+        if dsize > _MAX_CHUNK_BYTES or len(frame) > _MAX_FRAME_BYTES:
+            raise IntegrityError("chunk " + digest[:12] + " 解壓大小超過上限")
         try:
             raw = zstd_mod.ZstdDecompressor().decompress(frame, max_output_size=dsize)
         except Exception as exc:
@@ -289,6 +303,221 @@ let
         return digest, raw
 
 
+    def _is_windows_drive_segment(segment: str) -> bool:
+        return len(segment) >= 2 and segment[0].isascii() and segment[0].isalpha() and segment[1] == ":"
+
+
+    def _validate_pack_filename(name) -> None:
+        if name is None or name == "":
+            return
+        if not isinstance(name, str) or "/" in name or "\\" in name or "\x00" in name or name in (".", "..") or Path(name).is_absolute() or _is_windows_drive_segment(name):
+            raise BundleError("manifest pack.filename 不合法：" + str(name))
+
+
+    def _validate_relative_path(path) -> None:
+        if not isinstance(path, str) or not path or "\\" in path or "\x00" in path or Path(path).is_absolute():
+            raise BundleError("manifest 路徑不合法：" + str(path))
+        for part in path.split("/"):
+            if part in ("", ".", "..") or _is_windows_drive_segment(part):
+                raise BundleError("manifest 路徑不合法：" + str(path))
+
+
+    def _validate_symlink_target(entry_path: str, target, dest_root) -> None:
+        if not isinstance(target, str) or not target or "\\" in target or "\x00" in target or _is_windows_drive_segment(target):
+            raise BundleError("manifest symlink 目標不合法：" + entry_path + " -> " + str(target))
+        if target.startswith("/") or Path(target).is_absolute():
+            if dest_root is None:
+                raise BundleError("manifest symlink 目標逃逸：" + entry_path + " -> " + str(target))
+            normalized = Path(os.path.normpath(target))
+            if not normalized.is_relative_to(Path(dest_root).resolve()):
+                raise BundleError("manifest symlink 目標逃逸：" + entry_path + " -> " + str(target))
+            return
+        stack = entry_path.split("/")[:-1]
+        for part in target.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise BundleError("manifest symlink 目標逃逸：" + entry_path + " -> " + str(target))
+                stack.pop()
+                continue
+            if _is_windows_drive_segment(part):
+                raise BundleError("manifest symlink 目標不合法：" + entry_path + " -> " + str(target))
+            stack.append(part)
+
+
+    def _validate_manifest_paths(manifest: dict, dest_root=None) -> None:
+        files = manifest.get("files", [])
+        if not isinstance(files, list):
+            raise BundleError("manifest files 必須是陣列")
+        seen: set[str] = set()
+        symlink_paths: set[str] = set()
+        for entry in files:
+            if not isinstance(entry, dict):
+                raise BundleError("manifest files 條目不合法")
+            path = entry.get("path")
+            _validate_relative_path(path)
+            if path in seen:
+                raise BundleError("manifest 路徑重複：" + str(path))
+            seen.add(path)
+            if entry.get("type") not in ("file", "dir", "symlink"):
+                raise BundleError("manifest 條目型別不合法：" + str(path))
+            if entry.get("type") == "symlink":
+                symlink_paths.add(path)
+        for entry in files:
+            prefix_parts: list[str] = []
+            for part in entry["path"].split("/")[:-1]:
+                prefix_parts.append(part)
+                if "/".join(prefix_parts) in symlink_paths:
+                    raise BundleError("manifest 路徑位於 symlink 之下：" + entry["path"])
+        for entry in files:
+            if entry.get("type") != "symlink":
+                continue
+            target = entry.get("target")
+            if target is None:
+                raise BundleError("manifest 缺 symlink target：" + entry["path"])
+            _validate_symlink_target(entry["path"], target, dest_root)
+        _validate_symlink_chains(files, dest_root)
+
+
+    def _logical_parts(entry_path: str, target: str, dest_root) -> list:
+        if target.startswith("/") or Path(target).is_absolute():
+            if dest_root is None:
+                raise BundleError("manifest symlink chain escapes root")
+            normalized = Path(os.path.normpath(target))
+            root = Path(dest_root).resolve()
+            if not normalized.is_relative_to(root):
+                raise BundleError("manifest symlink chain escapes root")
+            return list(normalized.relative_to(root).parts)
+        stack = entry_path.split("/")[:-1]
+        for part in target.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise BundleError("manifest symlink chain escapes root")
+                stack.pop()
+                continue
+            stack.append(part)
+        return stack
+
+
+    def _validate_symlink_chains(files, dest_root) -> None:
+        targets = {e["path"]: e.get("target", "") for e in files if e.get("type") == "symlink"}
+        for entry in files:
+            if entry.get("type") != "symlink":
+                continue
+            current = _logical_parts(entry["path"], entry.get("target", ""), dest_root)
+            visited = set()
+            for _ in range(40):
+                expanded = False
+                for i in range(1, len(current) + 1):
+                    prefix = "/".join(current[:i])
+                    if prefix in targets:
+                        if prefix == entry["path"] and i == len(current):
+                            continue
+                        if prefix in visited:
+                            raise BundleError("manifest symlink chain cycle: " + entry["path"])
+                        visited.add(prefix)
+                        current = _logical_parts(prefix, targets[prefix], dest_root) + current[i:]
+                        expanded = True
+                        break
+                if not expanded:
+                    break
+
+
+    _CREDENTIAL_MARKERS = (b"-----BEGIN OPENSSH PRIVATE KEY-----", b"-----BEGIN RSA PRIVATE KEY-----", b"-----BEGIN EC PRIVATE KEY-----", b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN PGP PRIVATE KEY BLOCK-----", b"github_pat_", b"ghp_", b"gho_", b"xoxb-", b"xoxp-", b"AKIA")
+
+
+    def _contains_suspected_credential(data: bytes) -> bool:
+        return any(marker in data for marker in _CREDENTIAL_MARKERS)
+
+
+    def _validate_manifest_chunks(manifest: dict, entries=None) -> None:
+        chunks = manifest.get("chunks", [])
+        if not isinstance(chunks, list):
+            raise BundleError("manifest chunks 必須是陣列")
+        seen: set[str] = set()
+        algo = manifest.get("algo", {})
+        algo_max = algo.get("max_chunk") if isinstance(algo, dict) else None
+        chunk_limit = _MAX_CHUNK_BYTES
+        if isinstance(algo_max, int) and not isinstance(algo_max, bool) and algo_max > 0:
+            chunk_limit = min(algo_max, _MAX_CHUNK_BYTES)
+        for chunk in chunks:
+            if not isinstance(chunk, dict):
+                raise BundleError("manifest chunks 條目不合法")
+            digest = chunk.get("hash")
+            if not isinstance(digest, str) or not digest:
+                raise BundleError("manifest chunk hash 不合法")
+            if digest in seen:
+                raise BundleError("manifest chunk 重複：" + digest[:12])
+            seen.add(digest)
+            size = chunk.get("size")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0 or size > _MAX_CHUNK_BYTES or size > chunk_limit:
+                raise BundleError("manifest chunk 大小超過上限：" + digest[:12])
+            frame_index = chunk.get("frame_index")
+            if isinstance(frame_index, bool) or not isinstance(frame_index, int):
+                raise BundleError("manifest chunk frame_index 不合法：" + digest[:12])
+            if entries is not None:
+                if frame_index < 0 or frame_index >= len(entries):
+                    raise BundleError("manifest chunk frame_index 超出範圍：" + digest[:12])
+                if entries[frame_index][2] != size:
+                    raise IntegrityError("chunk " + digest[:12] + " seek table 大小不符")
+
+
+    def _restore_mode(value, default: int) -> int:
+        if value is None:
+            return default
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise BundleError("manifest mode 不合法")
+        return value & 0o755
+
+
+    def _pack_path(bundle_dir, manifest: dict) -> Path:
+        pack = manifest.get("pack", {})
+        if not isinstance(pack, dict):
+            raise BundleError("manifest pack 不合法")
+        name = pack.get("filename") or _PACK_NAME
+        _validate_pack_filename(name)
+        return Path(bundle_dir) / name
+
+
+    def _hash_pack_file(path: Path) -> str:
+        hasher = blake3_mod.blake3()
+        with Path(path).open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                hasher.update(block)
+        return hasher.hexdigest()
+
+
+    def _ensure_parent_inside(dest: Path, target: Path) -> None:
+        if not target.parent.resolve().is_relative_to(dest.resolve()):
+            raise BundleError("目標路徑逃逸根目錄：" + str(target))
+
+
+    def _is_excluded_credential_entry(entry: dict, excluded_dirs: list) -> bool:
+        rel = entry["path"]
+        parts = rel.split("/")
+        for part in parts:
+            if part.lower() == "creds":
+                return True
+        for excluded_dir in excluded_dirs:
+            if rel == excluded_dir or rel.startswith(excluded_dir + "/"):
+                return True
+        base = parts[-1] if parts else ""
+        if _is_credential_basename(base) or _is_ssh_host_key_basename(base):
+            return True
+        if entry.get("type") == "symlink":
+            target_parts = str(entry.get("target", "")).split("/")
+            for part in target_parts:
+                if part.lower() == "creds":
+                    return True
+            target_base = target_parts[-1] if target_parts else ""
+            if _is_credential_basename(target_base) or _is_ssh_host_key_basename(target_base):
+                return True
+        return False
+
+
     def _load_manifest(bundle_dir: Path) -> dict:
         mpath = bundle_dir / _MANIFEST_NAME
         if not mpath.is_file():
@@ -297,6 +526,11 @@ let
         for field in ("namespace_config", "version_refs", "capability_set", "algo"):
             if field not in manifest:
                 raise BundleError("manifest 缺欄位：" + field)
+        pack = manifest.get("pack")
+        if isinstance(pack, dict):
+            _validate_pack_filename(pack.get("filename"))
+        elif pack is not None:
+            raise BundleError("manifest pack 不合法")
         return manifest
 
 
@@ -315,6 +549,45 @@ let
             raise VerifyError("version_refs 兩側不等，拒絕驗證通過")
         if expected_drv_path is not None and expected_drv_path != manifest.get("drv_path"):
             raise VerifyError("drv_path 兩側不等，拒絕驗證通過")
+        _validate_manifest_paths(manifest, None)
+        pack_path = _pack_path(bundle_dir, manifest)
+        if not pack_path.is_file():
+            raise BundleError("找不到 pack 檔案：" + str(pack_path))
+        pack_info = manifest.get("pack", {})
+        expected_pack_hash = pack_info.get("pack_blake3") if isinstance(pack_info, dict) else None
+        if not expected_pack_hash:
+            raise IntegrityError("manifest 缺 pack_blake3")
+        if _hash_pack_file(pack_path) != expected_pack_hash:
+            raise IntegrityError("pack BLAKE3 不符")
+        entries = read_seek_table(pack_path)
+        expected_count = pack_info.get("frame_count", len(entries)) if isinstance(pack_info, dict) else len(entries)
+        if len(entries) != expected_count:
+            raise BundleError("pack frame 數與 manifest 不符")
+        _validate_manifest_chunks(manifest, entries)
+        chunk_map = {c["hash"]: c for c in manifest.get("chunks", [])}
+        pack_fd = os.open(pack_path, os.O_RDONLY)
+        try:
+            for entry in manifest.get("files", []):
+                if entry.get("type") != "file":
+                    continue
+                hasher = blake3_mod.blake3()
+                total = 0
+                for digest in entry.get("chunks") or []:
+                    if digest not in chunk_map:
+                        raise BundleError("manifest 引用未知 chunk：" + str(digest)[:12])
+                    cinfo = chunk_map[digest]
+                    frame = _read_frame(pack_fd, entries[cinfo["frame_index"]])
+                    _digest, raw = _decompress_frame((digest, frame, cinfo["size"]))
+                    hasher.update(raw)
+                    total += len(raw)
+                if total != entry.get("size"):
+                    raise IntegrityError("檔案長度不符：" + entry["path"])
+                if entry.get("blake3") is None:
+                    raise IntegrityError("檔案缺 BLAKE3：" + entry["path"])
+                if hasher.hexdigest() != entry.get("blake3"):
+                    raise IntegrityError("檔案 BLAKE3 不符：" + entry["path"])
+        finally:
+            os.close(pack_fd)
         return True
 
 
@@ -333,7 +606,9 @@ let
                 full = Path(root) / d
                 rel = full.relative_to(src).as_posix()
                 if full.is_symlink():
-                    entries.append({"path": rel, "type": "symlink", "target": os.readlink(full)})
+                    target = os.readlink(full)
+                    _validate_symlink_target(rel, target, src)
+                    entries.append({"path": rel, "type": "symlink", "target": target})
                 else:
                     keep_dirs.append(d)
                     entries.append({"path": rel, "type": "dir", "mode": full.stat().st_mode & 0o7777})
@@ -342,7 +617,9 @@ let
                 full = Path(root) / name
                 rel = full.relative_to(src).as_posix()
                 if full.is_symlink():
-                    entries.append({"path": rel, "type": "symlink", "target": os.readlink(full)})
+                    target = os.readlink(full)
+                    _validate_symlink_target(rel, target, src)
+                    entries.append({"path": rel, "type": "symlink", "target": target})
                 else:
                     entries.append({"path": rel, "type": "file", "full": str(full)})
         entries.sort(key=lambda e: e["path"])
@@ -469,12 +746,23 @@ let
         file_entries: list[dict] = []
         total_refs = 0
         total_plain = 0
+        excluded_credentials: list[str] = []
+        excluded_dirs: list[str] = []
         for entry in _tree_entries(src):
+            if _is_excluded_credential_entry(entry, excluded_dirs):
+                if entry["type"] == "dir":
+                    excluded_dirs.append(entry["path"])
+                excluded_credentials.append(entry["path"])
+                continue
             if entry["type"] != "file":
                 file_entries.append(entry)
                 continue
             full = Path(entry.pop("full"))
+            if full.stat().st_nlink > 1:
+                raise BundleError("拒絕密封硬連結檔案：" + entry["path"])
             data = full.read_bytes()
+            if _contains_suspected_credential(data):
+                raise BundleError("拒絕密封疑似憑證內容：" + entry["path"])
             raw_chunks = list(cdc_chunks(data, avg))
             items = [(c, zstd_level, workers) for c in raw_chunks]
             if workers > 1 and len(data) >= THREAD_MIN_BYTES and len(items) > 1:
@@ -543,6 +831,7 @@ let
             "pack": {"filename": _PACK_NAME, "frame_count": len(frames), "pack_blake3": pack_hasher.hexdigest()},
             "chunks": [{"hash": h, "frame_index": registry[h][0], "size": registry[h][1]} for h in sorted(registry, key=lambda x: registry[x][0])],
             "files": file_entries,
+            "excluded_credentials": excluded_credentials,
             "stats": {"file_count": sum(1 for e in file_entries if e["type"] == "file"), "chunk_refs": total_refs, "unique_chunks": len(frames), "plaintext_bytes": total_plain},
         }
         assert not (set(manifest) & _PLAINTEXT_CREDENTIAL_FIELDS)
@@ -570,13 +859,22 @@ let
         algo = manifest.get("algo", {})
         if algo.get("hash") != "blake3" or algo.get("compression") != "zstd-seekable":
             raise BundleError("不支援的 algo 標識：" + json.dumps(algo, ensure_ascii=False))
+        _validate_manifest_paths(manifest, dest)
         chunk_map = {c["hash"]: c for c in manifest.get("chunks", [])}
-        pack_path = bundle / manifest.get("pack", {}).get("filename", _PACK_NAME)
+        pack_path = _pack_path(bundle, manifest)
         if not pack_path.is_file():
             raise BundleError("找不到 pack 檔案：" + str(pack_path))
+        pack_info = manifest.get("pack", {})
+        expected_pack_hash = pack_info.get("pack_blake3") if isinstance(pack_info, dict) else None
+        if not expected_pack_hash:
+            raise IntegrityError("manifest 缺 pack_blake3")
+        if _hash_pack_file(pack_path) != expected_pack_hash:
+            raise IntegrityError("pack BLAKE3 不符")
         entries = read_seek_table(pack_path)
-        if len(entries) != manifest.get("pack", {}).get("frame_count", len(entries)):
+        expected_count = pack_info.get("frame_count", len(entries)) if isinstance(pack_info, dict) else len(entries)
+        if len(entries) != expected_count:
             raise BundleError("pack frame 數與 manifest 不符")
+        _validate_manifest_chunks(manifest, entries)
 
         local_path: Path | None = None
         local_entries: list[tuple[int, int, int]] = []
@@ -584,15 +882,31 @@ let
         if local_pack_dir is not None:
             local_bundle = Path(local_pack_dir).resolve()
             local_manifest = _load_manifest(local_bundle)
-            local_path = local_bundle / local_manifest.get("pack", {}).get("filename", _PACK_NAME)
+            local_path = _pack_path(local_bundle, local_manifest)
+            if not local_path.is_file():
+                raise BundleError("找不到 pack 檔案：" + str(local_path))
+            local_pack_info = local_manifest.get("pack", {})
+            local_expected_hash = local_pack_info.get("pack_blake3") if isinstance(local_pack_info, dict) else None
+            if not local_expected_hash:
+                raise IntegrityError("manifest 缺 pack_blake3")
+            if _hash_pack_file(local_path) != local_expected_hash:
+                raise IntegrityError("pack BLAKE3 不符")
             local_entries = read_seek_table(local_path)
+            _validate_manifest_chunks(local_manifest, local_entries)
             local_map = {c["hash"]: c["frame_index"] for c in local_manifest.get("chunks", [])}
 
         dest.mkdir(parents=True, exist_ok=True)
         for entry in manifest.get("files", []):
             if entry["type"] == "dir":
-                (dest / entry["path"]).mkdir(parents=True, exist_ok=True)
-                os.chmod(dest / entry["path"], entry.get("mode", 0o755))
+                target = dest / entry["path"]
+                _ensure_parent_inside(dest, target)
+                if target.is_symlink():
+                    raise BundleError("還原目標路徑衝突：" + entry["path"])
+                target.mkdir(parents=True, exist_ok=True)
+                _ensure_parent_inside(dest, target)
+                if target.is_symlink():
+                    raise BundleError("還原目標路徑衝突：" + entry["path"])
+                os.chmod(target, _restore_mode(entry.get("mode"), 0o755))
 
         pack_fd = os.open(pack_path, os.O_RDONLY)
         local_fd = os.open(local_path, os.O_RDONLY) if local_path is not None else None
@@ -601,34 +915,60 @@ let
                 if entry["type"] != "file":
                     continue
                 target = dest / entry["path"]
+                _ensure_parent_inside(dest, target)
+                if target.is_symlink():
+                    raise BundleError("還原目標路徑衝突：" + entry["path"])
                 target.parent.mkdir(parents=True, exist_ok=True)
-                tasks: list[tuple[str, bytes, int]] = []
-                for digest in entry["chunks"]:
+                _ensure_parent_inside(dest, target)
+                if target.is_symlink():
+                    raise BundleError("還原目標路徑衝突：" + entry["path"])
+                chunk_digests = entry.get("chunks") or []
+                expected_total = 0
+                for digest in chunk_digests:
                     if digest not in chunk_map:
-                        raise BundleError("manifest 引用未知 chunk：" + digest[:12])
-                    cinfo = chunk_map[digest]
-                    if digest in local_map and local_fd is not None:
-                        frame = _read_frame(local_fd, local_entries[local_map[digest]])
-                    else:
-                        frame = _read_frame(pack_fd, entries[cinfo["frame_index"]])
-                    tasks.append((digest, frame, cinfo["size"]))
-                if workers > 1 and entry.get("size", 0) >= THREAD_MIN_BYTES and len(tasks) > 1:
-                    with ThreadPoolExecutor(max_workers=workers) as ex:
-                        parts = [raw for _d, raw in ex.map(_decompress_frame, tasks)]
-                else:
-                    parts = [raw for _d, raw in (_decompress_frame(t) for t in tasks)]
-                data = b"".join(parts)
-                if len(data) != entry.get("size"):
+                        raise BundleError("manifest 引用未知 chunk：" + str(digest)[:12])
+                    expected_total += chunk_map[digest]["size"]
+                if expected_total != entry.get("size"):
                     raise IntegrityError("檔案長度不符：" + entry["path"])
-                if blake3_hex(data, workers) != entry.get("blake3"):
-                    raise IntegrityError("檔案 BLAKE3 不符：" + entry["path"])
-                target.write_bytes(data)
-                os.chmod(target, entry.get("mode", 0o644))
+                if entry.get("blake3") is None:
+                    raise IntegrityError("檔案缺 BLAKE3：" + entry["path"])
+                tmp_fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".oikos-part-")
+                tmp_path = Path(tmp_name)
+                try:
+                    hasher = blake3_mod.blake3()
+                    total = 0
+                    with os.fdopen(tmp_fd, "wb") as out:
+                        for digest in chunk_digests:
+                            cinfo = chunk_map[digest]
+                            if digest in local_map and local_fd is not None:
+                                frame = _read_frame(local_fd, local_entries[local_map[digest]])
+                            else:
+                                frame = _read_frame(pack_fd, entries[cinfo["frame_index"]])
+                            _digest, raw = _decompress_frame((digest, frame, cinfo["size"]))
+                            out.write(raw)
+                            hasher.update(raw)
+                            total += len(raw)
+                    if total != entry.get("size"):
+                        raise IntegrityError("檔案長度不符：" + entry["path"])
+                    if hasher.hexdigest() != entry.get("blake3"):
+                        raise IntegrityError("檔案 BLAKE3 不符：" + entry["path"])
+                    os.chmod(tmp_path, _restore_mode(entry.get("mode"), 0o644))
+                    os.replace(tmp_path, target)
+                except BaseException:
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+                    raise
             for entry in manifest.get("files", []):
                 if entry["type"] == "symlink":
                     target = dest / entry["path"]
+                    _ensure_parent_inside(dest, target)
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    _ensure_parent_inside(dest, target)
                     if target.is_symlink() or target.exists():
+                        if target.is_dir() and not target.is_symlink():
+                            raise BundleError("還原目標路徑衝突：" + entry["path"])
                         target.unlink()
                     os.symlink(entry["target"], target)
         finally:
