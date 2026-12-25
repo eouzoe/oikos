@@ -57,7 +57,7 @@ jobs:
       - run: nix-build -A systems.agent-001 --no-out-link
       - run: nix-build -A rollouts.agent-001 --no-out-link
       - run: nix-build -A vms.agent-001 --no-out-link
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d
         if: env.CACHIX_AUTH_TOKEN != ''
         with:
           name: ${{ vars.CACHIX_CACHE || 'oikos' }}
