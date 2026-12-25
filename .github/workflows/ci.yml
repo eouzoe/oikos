@@ -204,6 +204,26 @@ jobs:
           import platform
           print("cross-machine restore verified on", platform.system())
           PYEOF
+  egress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - run: |
+          test -e /dev/kvm
+          bin="$(nix-build -A runTasks.agent-001.egress-demo --no-out-link)/bin/oikos-run-task-egress-demo"
+          export OIKOS_STATE_DIR="$RUNNER_TEMP/egress-state/egress-demo"
+          export OIKOS_INSTANCE_DIR="$RUNNER_TEMP/egress-inst/run1"
+          export OIKOS_KEEP_INSTANCE=1
+          set +e
+          "$bin"
+          set -e
+          grep -q '"decision": "allow", "host": "example.com"' "$OIKOS_STATE_DIR/egress.log"
+          grep -q '"decision": "deny", "host": "example.org"' "$OIKOS_STATE_DIR/egress.log"
+          grep -q 'allow_rc=0' "$OIKOS_STATE_DIR/output.log"
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: check
