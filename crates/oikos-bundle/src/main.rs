@@ -19,10 +19,16 @@ fn entry_mode(md: &fs::Metadata) -> u32 {
 fn entry_mode(_md: &fs::Metadata) -> u32 {
     0o644
 }
+fn sanitize_restore_mode(mode: u32) -> u32 {
+    mode & 0o755
+}
 #[cfg(unix)]
 fn apply_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path.as_ref(), fs::Permissions::from_mode(mode))
+    fs::set_permissions(
+        path.as_ref(),
+        fs::Permissions::from_mode(sanitize_restore_mode(mode)),
+    )
 }
 #[cfg(not(unix))]
 fn apply_mode(_path: impl AsRef<Path>, _mode: u32) -> io::Result<()> {
@@ -77,6 +83,11 @@ const SKIPPABLE_MAGIC: u32 = 0x184D2A5E;
 const SEEKABLE_MAGIC: u32 = 0x8F92EAB1;
 const PACK_NAME: &str = "pack.zst";
 const MANIFEST_NAME: &str = "manifest.json";
+const MAX_SEEK_FRAMES: u64 = 4_194_304;
+const MAX_FRAME_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+const RESTORE_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+const RESTORE_BATCH_CHUNKS: usize = 64;
 const FORMAT: &str = "oikos-bundle/1";
 const TOP_USAGE: &str = "usage: oikos-bundle [-h] {seal,restore,verify} ...\n\noikos bundle seal/restore（BLAKE3 + Gear CDC + zstd seekable）\n\npositional arguments:\n  {seal,restore,verify}\n\noptions:\n  -h, --help  show this help message and exit\n";
 const SEAL_USAGE: &str = "usage: oikos-bundle seal [-h] [--version-ref VERSION_REF] [--capability CAPABILITY] [--avg-chunk AVG_CHUNK] [--zstd-level ZSTD_LEVEL] [--workers WORKERS] [--drv-path DRV_PATH] [--ciphertext-only] [--credentials-with-bundle] src bundle\n\npositional arguments:\n  src\n  bundle\n\noptions:\n  -h, --help              show this help message and exit\n  --version-ref VERSION_REF\n                        version_refs 元素（可重複）\n  --capability CAPABILITY\n                        capability_set 元素（可重複）\n  --avg-chunk AVG_CHUNK\n  --zstd-level ZSTD_LEVEL\n  --workers WORKERS\n  --drv-path DRV_PATH\n  --ciphertext-only       密文分支介面（拒絕執行）\n  --credentials-with-bundle\n                        憑證隨包密文介面（拒絕執行）\n";
@@ -259,6 +270,8 @@ struct Manifest {
     #[serde(default)]
     files: Vec<FileEntryOut>,
     #[serde(default)]
+    excluded_credentials: Vec<String>,
+    #[serde(default)]
     stats: Stats,
 }
 
@@ -276,7 +289,18 @@ struct TreeEntry {
     mode: u32,
     full: PathBuf,
     target: String,
+    nlink: u64,
 }
+
+fn contains_suspected_credential(data: &[u8]) -> bool {
+    const MARKERS: &[&[u8]] = &[b"-----BEGIN OPENSSH PRIVATE KEY-----", b"-----BEGIN RSA PRIVATE KEY-----", b"-----BEGIN EC PRIVATE KEY-----", b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN PGP PRIVATE KEY BLOCK-----", b"github_pat_", b"ghp_", b"gho_", b"xoxb-", b"xoxp-", b"AKIA"];
+    MARKERS.iter().any(|m| data.windows(m.len()).any(|w| w == *m))
+}
+
+#[cfg(unix)]
+fn entry_nlink(md: &fs::Metadata) -> u64 { std::os::unix::fs::MetadataExt::nlink(md) }
+#[cfg(not(unix))]
+fn entry_nlink(_md: &fs::Metadata) -> u64 { 1 }
 
 fn check_workers(workers: i64) -> Res<usize> {
     if workers < 1 {
@@ -382,7 +406,309 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     a == b || a.starts_with(b) || b.starts_with(a)
 }
 
-fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>) -> Res<()> {
+fn is_windows_drive_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn validate_relative_path(path: &str) -> Res<()> {
+    if path.is_empty() || path.contains('\\') || path.contains('\0') {
+        return Err(berr(format!("manifest 路徑不合法：{}", path)));
+    }
+    let parsed = Path::new(path);
+    if parsed.is_absolute() {
+        return Err(berr(format!("manifest 路徑不合法：{}", path)));
+    }
+    let mut any = false;
+    for comp in parsed.components() {
+        match comp {
+            Component::Normal(os) => {
+                any = true;
+                if is_windows_drive_segment(&os.to_string_lossy()) {
+                    return Err(berr(format!("manifest 路徑不合法：{}", path)));
+                }
+            }
+            _ => return Err(berr(format!("manifest 路徑不合法：{}", path))),
+        }
+    }
+    if !any {
+        return Err(berr(format!("manifest 路徑不合法：{}", path)));
+    }
+    Ok(())
+}
+
+fn validate_symlink_target(
+    entry_path: &str,
+    target: &str,
+    absolute_root: Option<&Path>,
+) -> Res<()> {
+    if target.is_empty()
+        || target.contains('\\')
+        || target.contains('\0')
+        || is_windows_drive_segment(target)
+    {
+        return Err(berr(format!(
+            "manifest symlink 目標不合法：{} -> {}",
+            entry_path, target
+        )));
+    }
+    let parsed = Path::new(target);
+    if parsed.is_absolute() {
+        let root = match absolute_root {
+            Some(r) => r,
+            None => {
+                return Err(berr(format!(
+                    "manifest symlink 目標逃逸：{} -> {}",
+                    entry_path, target
+                )))
+            }
+        };
+        let resolved = resolve_path(parsed);
+        let resolved_root = resolve_path(root);
+        if !resolved.starts_with(&resolved_root) {
+            return Err(berr(format!(
+                "manifest symlink 目標逃逸：{} -> {}",
+                entry_path, target
+            )));
+        }
+        return Ok(());
+    }
+    let mut stack: Vec<String> = Vec::new();
+    if let Some(parent) = Path::new(entry_path).parent() {
+        for comp in parent.components() {
+            if let Component::Normal(os) = comp {
+                stack.push(os.to_string_lossy().into_owned());
+            }
+        }
+    }
+    for comp in parsed.components() {
+        match comp {
+            Component::Normal(os) => {
+                let text = os.to_string_lossy().into_owned();
+                if is_windows_drive_segment(&text) {
+                    return Err(berr(format!(
+                        "manifest symlink 目標不合法：{} -> {}",
+                        entry_path, target
+                    )));
+                }
+                stack.push(text);
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(berr(format!(
+                        "manifest symlink 目標逃逸：{} -> {}",
+                        entry_path, target
+                    )));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(berr(format!(
+                    "manifest symlink 目標不合法：{} -> {}",
+                    entry_path, target
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_paths(manifest: &Manifest, absolute_root: Option<&Path>) -> Res<()> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut symlink_paths: BTreeSet<String> = BTreeSet::new();
+    for entry in &manifest.files {
+        validate_relative_path(&entry.path)?;
+        if !seen.insert(entry.path.clone()) {
+            return Err(berr(format!("manifest 路徑重複：{}", entry.path)));
+        }
+        match entry.entry_type.as_str() {
+            "file" | "dir" | "symlink" => {}
+            _ => {
+                return Err(berr(format!(
+                    "manifest 條目型別不合法：{}",
+                    entry.path
+                )))
+            }
+        }
+        if entry.entry_type == "symlink" {
+            symlink_paths.insert(entry.path.clone());
+        }
+    }
+    for entry in &manifest.files {
+        let mut parts: Vec<&str> = entry.path.split('/').collect();
+        parts.pop();
+        let mut prefix = String::new();
+        for part in parts {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if symlink_paths.contains(&prefix) {
+                return Err(berr(format!(
+                    "manifest 路徑位於 symlink 之下：{}",
+                    entry.path
+                )));
+            }
+        }
+    }
+    for entry in &manifest.files {
+        if entry.entry_type != "symlink" {
+            continue;
+        }
+        let target = entry.target.as_ref().ok_or_else(|| {
+            berr(format!("manifest 缺 symlink target：{}", entry.path))
+        })?;
+        validate_symlink_target(&entry.path, target, absolute_root)?;
+    }
+    validate_symlink_chains(manifest, absolute_root)?;
+    Ok(())
+}
+
+fn logical_parts(entry_path: &str, target: &str, absolute_root: Option<&Path>) -> Res<Vec<String>> {
+    if Path::new(target).is_absolute() {
+        let root = absolute_root.ok_or_else(|| berr("manifest symlink chain escapes root"))?;
+        let rel = resolve_path(Path::new(target)).strip_prefix(resolve_path(root)).map_err(|_| berr("manifest symlink chain escapes root"))?.to_path_buf();
+        return Ok(rel.components().filter_map(|c| if let Component::Normal(os) = c { Some(os.to_string_lossy().into_owned()) } else { None }).collect());
+    }
+    let mut stack: Vec<String> = Path::new(entry_path).parent().map(|p| p.components().filter_map(|c| if let Component::Normal(os) = c { Some(os.to_string_lossy().into_owned()) } else { None }).collect()).unwrap_or_default();
+    for comp in Path::new(target).components() {
+        match comp {
+            Component::Normal(os) => stack.push(os.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => { if stack.pop().is_none() { return Err(berr("manifest symlink chain escapes root")); } }
+            _ => return Err(berr("manifest symlink target invalid")),
+        }
+    }
+    Ok(stack)
+}
+
+fn validate_symlink_chains(manifest: &Manifest, absolute_root: Option<&Path>) -> Res<()> {
+    let mut targets: HashMap<String, String> = HashMap::new();
+    for e in &manifest.files { if e.entry_type == "symlink" { targets.insert(e.path.clone(), e.target.clone().unwrap_or_default()); } }
+    for e in &manifest.files {
+        if e.entry_type != "symlink" { continue; }
+        let mut current = logical_parts(&e.path, e.target.as_deref().unwrap_or(""), absolute_root)?;
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        for _ in 0..40 {
+            let mut expanded = false;
+            for i in 1..=current.len() {
+                let prefix = current[..i].join("/");
+                if let Some(t) = targets.get(&prefix) {
+                    if prefix == e.path && i == current.len() { continue; }
+                    if !visited.insert(prefix.clone()) { return Err(berr(format!("manifest symlink chain cycle: {}", e.path))); }
+                    let mut next = logical_parts(&prefix, t, absolute_root)?;
+                    next.extend_from_slice(&current[i..]);
+                    current = next;
+                    expanded = true;
+                    break;
+                }
+            }
+            if !expanded { break; }
+        }
+    }
+    Ok(())
+}
+
+fn validate_pack_filename(name: &str) -> Res<()> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    if name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name == "."
+        || name == ".."
+        || is_windows_drive_segment(name)
+        || Path::new(name).is_absolute()
+    {
+        return Err(berr(format!("manifest pack.filename 不合法：{}", name)));
+    }
+    let mut count = 0usize;
+    for comp in Path::new(name).components() {
+        match comp {
+            Component::Normal(_) => count += 1,
+            _ => return Err(berr(format!("manifest pack.filename 不合法：{}", name))),
+        }
+    }
+    if count != 1 {
+        return Err(berr(format!("manifest pack.filename 不合法：{}", name)));
+    }
+    Ok(())
+}
+
+fn validate_manifest_chunks(manifest: &Manifest, entries_len: Option<usize>) -> Res<()> {
+    let algo_limit = if manifest.algo.max_chunk > 0 {
+        (manifest.algo.max_chunk as u64).min(MAX_CHUNK_BYTES)
+    } else {
+        MAX_CHUNK_BYTES
+    };
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for chunk in &manifest.chunks {
+        if chunk.size as u64 > MAX_CHUNK_BYTES || chunk.size as u64 > algo_limit {
+            return Err(berr(format!(
+                "manifest chunk 大小超過上限：{}",
+                short_hash(&chunk.hash)
+            )));
+        }
+        if !seen.insert(chunk.hash.clone()) {
+            return Err(berr(format!(
+                "manifest chunk 重複：{}",
+                short_hash(&chunk.hash)
+            )));
+        }
+        if let Some(len) = entries_len {
+            if chunk.frame_index >= len {
+                return Err(berr("manifest chunk frame_index 超出範圍"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_excluded_credential_entry(entry: &TreeEntry, excluded_dirs: &[String]) -> bool {
+    let parts: Vec<&str> = entry.path.split('/').collect();
+    for part in &parts {
+        if part.eq_ignore_ascii_case("creds") {
+            return true;
+        }
+    }
+    for dir in excluded_dirs {
+        if entry.path == *dir || entry.path.starts_with(&format!("{}/", dir)) {
+            return true;
+        }
+    }
+    let base = parts.last().copied().unwrap_or("");
+    if is_credential_basename(base) || is_ssh_host_key_basename(base) {
+        return true;
+    }
+    if let TreeKind::Symlink = entry.kind {
+        let target_parts: Vec<&str> = entry.target.split('/').collect();
+        for part in &target_parts {
+            if part.eq_ignore_ascii_case("creds") {
+                return true;
+            }
+        }
+        let target_base = target_parts.last().copied().unwrap_or("");
+        if is_credential_basename(target_base) || is_ssh_host_key_basename(target_base) {
+            return true;
+        }
+    }
+    false
+}
+
+fn ensure_parent_inside(root: &Path, path: &Path) -> Res<()> {
+    if let Some(parent) = path.parent() {
+        if !resolve_path(parent).starts_with(resolve_path(root)) {
+            return Err(berr(format!(
+                "目標路徑逃逸根目錄：{}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>, root: &Path) -> Res<()> {
     let mut entries: Vec<_> = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -397,32 +723,15 @@ fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>) -> Res<()> 
         if ft.is_symlink() {
             let target_path = fs::read_link(&full)?;
             let target = target_path.to_string_lossy().into_owned();
-            out.push(TreeEntry {
-                path: rel,
-                kind: TreeKind::Symlink,
-                mode: 0,
-                full,
-                target,
-            });
+            validate_symlink_target(&rel, &target, Some(root))?;
+            out.push(TreeEntry { path: rel, kind: TreeKind::Symlink, mode: 0, full, target, nlink: 1 });
         } else if ft.is_dir() {
             let mode = entry_mode(&entry.metadata()?);
-            out.push(TreeEntry {
-                path: rel.clone(),
-                kind: TreeKind::Dir,
-                mode,
-                full: full.clone(),
-                target: String::new(),
-            });
-            walk_tree(&full, &rel, out)?;
+            out.push(TreeEntry { path: rel.clone(), kind: TreeKind::Dir, mode, full: full.clone(), target: String::new(), nlink: 1 });
+            walk_tree(&full, &rel, out, root)?;
         } else if ft.is_file() {
-            let mode = entry_mode(&entry.metadata()?);
-            out.push(TreeEntry {
-                path: rel,
-                kind: TreeKind::File,
-                mode,
-                full,
-                target: String::new(),
-            });
+            let md = entry.metadata()?;
+            out.push(TreeEntry { path: rel, kind: TreeKind::File, mode: entry_mode(&md), full, target: String::new(), nlink: entry_nlink(&md) });
         }
     }
     Ok(())
@@ -430,7 +739,7 @@ fn walk_tree(current: &Path, prefix: &str, out: &mut Vec<TreeEntry>) -> Res<()> 
 
 fn tree_entries(src: &Path) -> Res<Vec<TreeEntry>> {
     let mut out = Vec::new();
-    walk_tree(src, "", &mut out)?;
+    walk_tree(src, "", &mut out, src)?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
@@ -510,6 +819,12 @@ fn compress_chunks(
 }
 
 fn decompress_verify(digest: &str, frame: &[u8], dsize: usize) -> Res<Vec<u8>> {
+    if dsize as u64 > MAX_CHUNK_BYTES {
+        return Err(AppError::Integrity(format!(
+            "chunk {} 解壓大小超過上限",
+            short_hash(digest)
+        )));
+    }
     let mut out = Vec::with_capacity(dsize);
     let written = zstd_safe::decompress(&mut out, frame).map_err(|code| {
         AppError::Integrity(format!(
@@ -586,6 +901,9 @@ fn read_seek_table(path: &Path) -> Res<Vec<(u64, u32, u32)>> {
     if magic != SEEKABLE_MAGIC {
         return Err(berr("seekable magic 不符（尾端 footer 損壞）"));
     }
+    if num_frames as u64 > MAX_SEEK_FRAMES {
+        return Err(berr("seek table 條目數超過上限"));
+    }
     let entry_size: u64 = if descriptor & 0x80 != 0 { 12 } else { 8 };
     let table_total = 8u64
         .checked_add(
@@ -614,8 +932,13 @@ fn read_seek_table(path: &Path) -> Res<Vec<(u64, u32, u32)>> {
         file.read_exact(&mut buf)?;
         let csize = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
         let dsize = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        if csize as u64 > MAX_FRAME_BYTES || dsize as u64 > MAX_FRAME_BYTES {
+            return Err(berr("seek table frame 大小超過上限"));
+        }
         entries.push((offset, csize, dsize));
-        offset += csize as u64;
+        offset = offset
+            .checked_add(csize as u64)
+            .ok_or_else(|| berr("seek table frame 累計長度溢位"))?;
     }
     if offset != seek_start {
         return Err(berr("frame 累計長度與 seek table 起點不一致"));
@@ -626,6 +949,14 @@ fn read_seek_table(path: &Path) -> Res<Vec<(u64, u32, u32)>> {
 fn read_frame(path: &Path, entry: (u64, u32, u32)) -> Res<Vec<u8>> {
     let file = File::open(path)?;
     let (offset, csize, _) = entry;
+    if csize as u64 > MAX_FRAME_BYTES {
+        return Err(berr("frame 大小超過上限"));
+    }
+    let file_len = file.metadata()?.len();
+    match offset.checked_add(csize as u64) {
+        Some(end) if end <= file_len => {}
+        _ => return Err(berr("frame 超出檔案範圍")),
+    }
     let mut data = vec![0u8; csize as usize];
     let mut done = 0usize;
     while done < data.len() {
@@ -654,6 +985,7 @@ fn load_manifest(bundle_dir: &Path) -> Res<Manifest> {
         }
     }
     let manifest: Manifest = serde_json::from_value(value)?;
+    validate_pack_filename(&manifest.pack.filename)?;
     Ok(manifest)
 }
 
@@ -673,6 +1005,91 @@ fn verify_manifest(
             return Err(AppError::Verify(
                 "drv_path 兩側不等，拒絕驗證通過".to_string(),
             ));
+        }
+    }
+    validate_manifest_paths(&manifest, None)?;
+    let pack_name = if manifest.pack.filename.is_empty() {
+        PACK_NAME.to_string()
+    } else {
+        manifest.pack.filename.clone()
+    };
+    let pack_path = bundle_dir.join(&pack_name);
+    if !pack_path.is_file() {
+        return Err(berr(format!("找不到 pack 檔案：{}", pack_path.display())));
+    }
+    if manifest.pack.pack_blake3.is_empty() {
+        return Err(AppError::Integrity("manifest 缺 pack_blake3".to_string()));
+    }
+    let pack_hash = hash_pack_file(&pack_path, 1)?;
+    if pack_hash != manifest.pack.pack_blake3 {
+        return Err(AppError::Integrity(format!(
+            "pack BLAKE3 不符：{} != {}",
+            short_hash(&pack_hash),
+            short_hash(&manifest.pack.pack_blake3)
+        )));
+    }
+    let entries = read_seek_table(&pack_path)?;
+    if let Some(expected_count) = manifest.pack.frame_count {
+        if entries.len() != expected_count {
+            return Err(berr("pack frame 數與 manifest 不符"));
+        }
+    }
+    validate_manifest_chunks(&manifest, Some(entries.len()))?;
+    let mut chunk_map: HashMap<String, ChunkInfo> = HashMap::new();
+    for c in &manifest.chunks {
+        let seek = entries
+            .get(c.frame_index)
+            .ok_or_else(|| berr("frame_index 超出範圍"))?;
+        if seek.2 as usize != c.size {
+            return Err(AppError::Integrity(format!(
+                "chunk {} seek table 大小不符",
+                short_hash(&c.hash)
+            )));
+        }
+        chunk_map.insert(c.hash.clone(), c.clone());
+    }
+    for entry in &manifest.files {
+        if entry.entry_type != "file" {
+            continue;
+        }
+        let chunk_hashes = entry.chunks.clone().unwrap_or_default();
+        let mut hasher = blake3::Hasher::new();
+        let mut total: u64 = 0;
+        for digest in &chunk_hashes {
+            let cinfo = chunk_map
+                .get(digest)
+                .ok_or_else(|| berr(format!("manifest 引用未知 chunk：{}", short_hash(digest))))?;
+            let seek = entries
+                .get(cinfo.frame_index)
+                .ok_or_else(|| berr("frame_index 超出範圍"))?;
+            let frame = read_frame(&pack_path, *seek)?;
+            let raw = decompress_verify(digest, &frame, cinfo.size)?;
+            hasher.update(&raw);
+            total += raw.len() as u64;
+        }
+        match entry.size {
+            Some(s) if s == total => {}
+            _ => {
+                return Err(AppError::Integrity(format!(
+                    "檔案長度不符：{}",
+                    entry.path
+                )))
+            }
+        }
+        let expected_digest = match &entry.blake3 {
+            Some(d) => d,
+            None => {
+                return Err(AppError::Integrity(format!(
+                    "檔案缺 BLAKE3：{}",
+                    entry.path
+                )))
+            }
+        };
+        if hasher.finalize().to_string() != *expected_digest {
+            return Err(AppError::Integrity(format!(
+                "檔案 BLAKE3 不符：{}",
+                entry.path
+            )));
         }
     }
     Ok(manifest)
@@ -739,7 +1156,16 @@ fn seal_cmd(args: &SealArgsFull) -> Res<Manifest> {
     let mut total_refs: usize = 0;
     let mut total_plain: u64 = 0;
     let mut file_count: usize = 0;
+    let mut excluded_credentials: Vec<String> = Vec::new();
+    let mut excluded_dirs: Vec<String> = Vec::new();
     for entry in &entries {
+        if is_excluded_credential_entry(entry, &excluded_dirs) {
+            if let TreeKind::Dir = entry.kind {
+                excluded_dirs.push(entry.path.clone());
+            }
+            excluded_credentials.push(entry.path.clone());
+            continue;
+        }
         match entry.kind {
             TreeKind::Dir => {
                 file_entries.push(FileEntryOut {
@@ -764,6 +1190,7 @@ fn seal_cmd(args: &SealArgsFull) -> Res<Manifest> {
                 });
             }
             TreeKind::File => {
+                if entry.nlink > 1 { return Err(berr(format!("拒絕密封硬連結檔案：{}", entry.path))); }
                 file_count += 1;
                 let file = File::open(&entry.full)?;
                 let data_len = file.metadata()?.len();
@@ -773,6 +1200,7 @@ fn seal_cmd(args: &SealArgsFull) -> Res<Manifest> {
                     let cd = item.map_err(|e| berr(e.to_string()))?;
                     raw_chunks.push(cd.data);
                 }
+                for chunk in &raw_chunks { if contains_suspected_credential(chunk) { return Err(berr(format!("拒絕密封疑似憑證內容：{}", entry.path))); } }
                 let compressed = compress_chunks(&raw_chunks, level, workers, data_len)?;
                 let mut hasher = blake3::Hasher::new();
                 let mut hashes: Vec<String> = Vec::with_capacity(raw_chunks.len());
@@ -857,6 +1285,7 @@ fn seal_cmd(args: &SealArgsFull) -> Res<Manifest> {
         },
         chunks: chunk_infos,
         files: file_entries,
+        excluded_credentials,
         stats: Stats {
             file_count,
             chunk_refs: total_refs,
@@ -911,6 +1340,7 @@ fn make_staging_dir(dest: &Path) -> Res<PathBuf> {
     Err(berr("暫存目錄名稱衝突"))
 }
 
+#[derive(Clone, Debug)]
 struct FrameTask {
     digest: String,
     local: bool,
@@ -981,63 +1411,100 @@ fn restore_one_file(
     }
     let file_size = entry.size.unwrap_or(0);
     let use_parallel = parallel_chunks && file_size >= THREAD_MIN_BYTES && tasks.len() > 1;
-    let results: Vec<Res<Vec<u8>>> = if use_parallel {
-        match pool {
-            Some(p) => p.install(|| {
-                tasks
-                    .par_iter()
-                    .map(|t| load_and_decompress(t, pack_file, local_file))
-                    .collect()
-            }),
-            None => tasks
-                .iter()
-                .map(|t| load_and_decompress(t, pack_file, local_file))
-                .collect(),
-        }
-    } else {
-        tasks
-            .iter()
-            .map(|t| load_and_decompress(t, pack_file, local_file))
-            .collect()
-    };
-    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(results.len());
-    for r in results {
-        parts.push(r?);
+    let mut expected_total: u64 = 0;
+    for task in &tasks {
+        expected_total = expected_total
+            .checked_add(task.size as u64)
+            .ok_or_else(|| AppError::Integrity(format!("檔案長度不符：{}", entry.path)))?;
     }
-    let mut total: u64 = 0;
-    for part in &parts {
-        total += part.len() as u64;
-    }
-    match entry.size {
-        Some(s) if s == total => {}
-        _ => return Err(AppError::Integrity(format!("檔案長度不符：{}", entry.path))),
-    }
-    let mut hasher = blake3::Hasher::new();
-    for part in &parts {
-        hasher.update(part);
-    }
-    let digest = hasher.finalize().to_string();
-    if entry.blake3.as_deref() != Some(digest.as_str()) {
+    if entry.size != Some(expected_total) {
         return Err(AppError::Integrity(format!(
-            "檔案 BLAKE3 不符：{}",
+            "檔案長度不符：{}",
             entry.path
         )));
     }
-    {
-        let mut out = File::create(&target)?;
-        for part in &parts {
-            out.write_all(part)?;
+    let mut batches: Vec<Vec<FrameTask>> = Vec::new();
+    let mut batch: Vec<FrameTask> = Vec::new();
+    let mut batch_bytes: u64 = 0;
+    for task in tasks {
+        let task_bytes = task.size as u64;
+        if !batch.is_empty()
+            && (batch.len() >= RESTORE_BATCH_CHUNKS
+                || batch_bytes + task_bytes > RESTORE_BATCH_BYTES)
+        {
+            batches.push(std::mem::take(&mut batch));
+            batch_bytes = 0;
+        }
+        batch_bytes += task_bytes;
+        batch.push(task);
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    if !target.starts_with(root) {
+        return Err(berr(format!("還原目標逃逸：{}", entry.path)));
+    }
+    let mut out = File::create(&target)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut total: u64 = 0;
+    let stream_res: Res<String> = (|| {
+        for batch in &batches {
+            let results: Vec<Res<Vec<u8>>> = if use_parallel && batch.len() > 1 {
+                match pool {
+                    Some(p) => p.install(|| {
+                        batch
+                            .par_iter()
+                            .map(|t| load_and_decompress(t, pack_file, local_file))
+                            .collect()
+                    }),
+                    None => batch
+                        .iter()
+                        .map(|t| load_and_decompress(t, pack_file, local_file))
+                        .collect(),
+                }
+            } else {
+                batch
+                    .iter()
+                    .map(|t| load_and_decompress(t, pack_file, local_file))
+                    .collect()
+            };
+            for r in results {
+                let part = r?;
+                out.write_all(&part)?;
+                hasher.update(&part);
+                total += part.len() as u64;
+            }
         }
         out.flush()?;
+        Ok(hasher.finalize().to_string())
+    })();
+    match stream_res {
+        Ok(digest) if total == expected_total && entry.blake3.as_deref() == Some(digest.as_str()) => {
+            drop(out);
+            let mode = entry.mode.unwrap_or(0o644);
+            apply_mode(&target, mode)?;
+            Ok(())
+        }
+        Ok(_) => {
+            drop(out);
+            let _ = fs::remove_file(&target);
+            Err(AppError::Integrity(format!(
+                "檔案 BLAKE3 不符：{}",
+                entry.path
+            )))
+        }
+        Err(e) => {
+            drop(out);
+            let _ = fs::remove_file(&target);
+            Err(e)
+        }
     }
-    let mode = entry.mode.unwrap_or(0o644);
-    apply_mode(&target, mode)?;
-    Ok(())
 }
 
 fn restore_into_staging(
     manifest: &Manifest,
     root: &Path,
+    dest_root: &Path,
     chunk_map: &HashMap<String, ChunkInfo>,
     pack_file: &Path,
     pack_entries: &[(u64, u32, u32)],
@@ -1046,6 +1513,8 @@ fn restore_into_staging(
     local_map: &HashMap<String, usize>,
     workers: usize,
 ) -> Res<()> {
+    validate_manifest_paths(manifest, Some(dest_root))?;
+    validate_manifest_chunks(manifest, Some(pack_entries.len()))?;
     for entry in &manifest.files {
         if entry.entry_type == "dir" {
             fs::create_dir_all(root.join(&entry.path))?;
@@ -1385,6 +1854,7 @@ fn remint_staging(root: &Path, identity: &InstanceIdentity) -> Res<RemintOutcome
 }
 
 fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &RemintOutcome) -> Res<()> {
+    validate_manifest_paths(manifest, Some(dest))?;
     if !dest.exists() {
         fs::rename(staging, dest)?;
         return Ok(());
@@ -1392,7 +1862,7 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
     for entry in &manifest.files {
         let target = dest.join(&entry.path);
         let conflict = match entry.entry_type.as_str() {
-            "dir" => target.exists() && !target.is_dir(),
+            "dir" => target.is_symlink() || (target.exists() && !target.is_dir()),
             "file" | "symlink" => target.is_dir() && !target.is_symlink(),
             _ => false,
         };
@@ -1402,7 +1872,9 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
     }
     for entry in &manifest.files {
         if entry.entry_type == "dir" {
-            fs::create_dir_all(dest.join(&entry.path))?;
+            let target = dest.join(&entry.path);
+            ensure_parent_inside(dest, &target)?;
+            fs::create_dir_all(&target)?;
         }
     }
     for entry in &manifest.files {
@@ -1411,9 +1883,11 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
         }
         let from = staging.join(&entry.path);
         let to = dest.join(&entry.path);
+        ensure_parent_inside(dest, &to)?;
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
+        ensure_parent_inside(dest, &to)?;
         fs::rename(&from, &to)?;
     }
     for entry in &manifest.files {
@@ -1422,9 +1896,11 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
         }
         let from = staging.join(&entry.path);
         let to = dest.join(&entry.path);
+        ensure_parent_inside(dest, &to)?;
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
+        ensure_parent_inside(dest, &to)?;
         if to.is_symlink() || to.exists() {
             fs::remove_file(&to)?;
         }
@@ -1436,9 +1912,11 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
             continue;
         }
         let to = dest.join(rel);
+        ensure_parent_inside(dest, &to)?;
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
+        ensure_parent_inside(dest, &to)?;
         if to.is_symlink() || to.exists() {
             if to.is_dir() && !to.is_symlink() {
                 return Err(berr(format!("還原目標路徑衝突：{}", rel)));
@@ -1449,6 +1927,7 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
     }
     for rel in &remint.deleted_paths {
         let target = dest.join(rel);
+        ensure_parent_inside(dest, &target)?;
         if target.is_symlink() || target.is_file() {
             fs::remove_file(&target)?;
         }
@@ -1461,6 +1940,10 @@ fn commit_staging(staging: &Path, dest: &Path, manifest: &Manifest, remint: &Rem
     dirs.sort_by_key(|e| std::cmp::Reverse(e.path.matches('/').count()));
     for entry in dirs {
         let target = dest.join(&entry.path);
+        ensure_parent_inside(dest, &target)?;
+        if target.is_symlink() {
+            return Err(berr(format!("還原目標路徑衝突：{}", entry.path)));
+        }
         let mode = entry.mode.unwrap_or(0o755);
         apply_mode(&target, mode)?;
     }
@@ -1493,6 +1976,7 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
         let algo_json = serde_json::to_string(&manifest.algo).unwrap_or_else(|_| "{}".to_string());
         return Err(berr(format!("不支援的 algo 標識：{}", algo_json)));
     }
+    validate_manifest_paths(&manifest, Some(&dest))?;
     let mut chunk_map: HashMap<String, ChunkInfo> = HashMap::new();
     for c in &manifest.chunks {
         chunk_map.insert(c.hash.clone(), c.clone());
@@ -1506,10 +1990,33 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
     if !pack_path.is_file() {
         return Err(berr(format!("找不到 pack 檔案：{}", pack_path.display())));
     }
+    if manifest.pack.pack_blake3.is_empty() {
+        return Err(AppError::Integrity("manifest 缺 pack_blake3".to_string()));
+    }
+    let pack_hash = hash_pack_file(&pack_path, workers)?;
+    if pack_hash != manifest.pack.pack_blake3 {
+        return Err(AppError::Integrity(format!(
+            "pack BLAKE3 不符：{} != {}",
+            short_hash(&pack_hash),
+            short_hash(&manifest.pack.pack_blake3)
+        )));
+    }
     let entries = read_seek_table(&pack_path)?;
     if let Some(expected_count) = manifest.pack.frame_count {
         if entries.len() != expected_count {
             return Err(berr("pack frame 數與 manifest 不符"));
+        }
+    }
+    validate_manifest_chunks(&manifest, Some(entries.len()))?;
+    for c in &manifest.chunks {
+        let seek = entries
+            .get(c.frame_index)
+            .ok_or_else(|| berr("frame_index 超出範圍"))?;
+        if seek.2 as usize != c.size {
+            return Err(AppError::Integrity(format!(
+                "chunk {} seek table 大小不符",
+                short_hash(&c.hash)
+            )));
         }
     }
     let mut local_path: Option<PathBuf> = None;
@@ -1524,7 +2031,22 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
             local_manifest.pack.filename.clone()
         };
         let lp = local_bundle.join(&local_name);
+        if !lp.is_file() {
+            return Err(berr(format!("找不到 pack 檔案：{}", lp.display())));
+        }
+        if local_manifest.pack.pack_blake3.is_empty() {
+            return Err(AppError::Integrity("manifest 缺 pack_blake3".to_string()));
+        }
+        let local_pack_hash = hash_pack_file(&lp, workers)?;
+        if local_pack_hash != local_manifest.pack.pack_blake3 {
+            return Err(AppError::Integrity(format!(
+                "pack BLAKE3 不符：{} != {}",
+                short_hash(&local_pack_hash),
+                short_hash(&local_manifest.pack.pack_blake3)
+            )));
+        }
         local_entries = read_seek_table(&lp)?;
+        validate_manifest_chunks(&local_manifest, Some(local_entries.len()))?;
         for c in &local_manifest.chunks {
             local_map.insert(c.hash.clone(), c.frame_index);
         }
@@ -1551,6 +2073,7 @@ fn restore_cmd(args: &RestoreArgsFull) -> Res<Manifest> {
     let outcome = restore_into_staging(
         &manifest,
         &staging,
+        &dest,
         &chunk_map,
         &pack_file,
         &entries,
@@ -1887,6 +2410,94 @@ fn run() -> i32 {
             }
             Err(e) => error_exit(e),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_entry(path: &str, entry_type: &str, target: Option<&str>) -> FileEntryOut {
+        FileEntryOut {
+            path: path.to_string(),
+            entry_type: entry_type.to_string(),
+            target: target.map(|s| s.to_string()),
+            mode: Some(0o644),
+            size: Some(0),
+            blake3: Some(String::new()),
+            chunks: Some(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn sanitize_mode_clears_setuid_setgid_and_writes() {
+        assert_eq!(sanitize_restore_mode(0o4777), 0o755);
+        assert_eq!(sanitize_restore_mode(0o7777), 0o755);
+        assert_eq!(sanitize_restore_mode(0o640), 0o640);
+        assert_eq!(sanitize_restore_mode(0o600), 0o600);
+    }
+
+    #[test]
+    fn relative_path_rejects_traversal() {
+        assert!(validate_relative_path("a/b.txt").is_ok());
+        assert!(validate_relative_path("../evil").is_err());
+        assert!(validate_relative_path("a/../evil").is_err());
+        assert!(validate_relative_path("/abs/evil").is_err());
+        assert!(validate_relative_path("a\\evil").is_err());
+        assert!(validate_relative_path("").is_err());
+        assert!(validate_relative_path("./a").is_err());
+    }
+
+    #[test]
+    fn pack_filename_must_be_basename() {
+        assert!(validate_pack_filename("pack.zst").is_ok());
+        assert!(validate_pack_filename("").is_ok());
+        assert!(validate_pack_filename("../pack.zst").is_err());
+        assert!(validate_pack_filename("sub/pack.zst").is_err());
+        assert!(validate_pack_filename("/pack.zst").is_err());
+        assert!(validate_pack_filename("..").is_err());
+        assert!(validate_pack_filename("a\\pack.zst").is_err());
+    }
+
+    #[test]
+    fn symlink_target_must_stay_inside() {
+        let root = Path::new("/tmp/oikos-dest-check");
+        assert!(validate_symlink_target("sub/link", "../a.txt", Some(root)).is_ok());
+        assert!(validate_symlink_target("sub/link", "../../evil", Some(root)).is_err());
+        assert!(validate_symlink_target("link", "/tmp/oikos-dest-check/a.txt", Some(root)).is_ok());
+        assert!(validate_symlink_target("link", "/etc/passwd", Some(root)).is_err());
+        assert!(validate_symlink_target("link", "/etc/passwd", None).is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_file_under_symlink() {
+        let manifest = Manifest {
+            files: vec![
+                file_entry("link", "symlink", Some("a.txt")),
+                file_entry("link/evil", "file", None),
+            ],
+            ..Default::default()
+        };
+        assert!(validate_manifest_paths(&manifest, None).is_err());
+    }
+
+    #[test]
+    fn content_detection_rejects_private_key_and_token_markers() {
+        assert!(contains_suspected_credential(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc"));
+        assert!(contains_suspected_credential(b"token ghp_1234567890abcdef"));
+        assert!(!contains_suspected_credential(b"ordinary payload\n"));
+    }
+
+    #[test]
+    fn symlink_chain_escaping_root_is_rejected() {
+        let manifest = Manifest { files: vec![file_entry("a", "symlink", Some("b")), file_entry("b", "symlink", Some("../outside"))], ..Default::default() };
+        assert!(validate_manifest_paths(&manifest, None).is_err());
+    }
+
+    #[test]
+    fn decompress_rejects_oversized_claim_before_alloc() {
+        let digest = "0".repeat(64);
+        assert!(decompress_verify(&digest, &[], (MAX_CHUNK_BYTES + 1) as usize).is_err());
     }
 }
 
