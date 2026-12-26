@@ -16,3 +16,4 @@ crates/*/target/
 notify.vsock*
 *.sock
 *.sock.old
+_apalache-out/
