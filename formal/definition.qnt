@@ -455,7 +455,9 @@ module oikos_definition {
     views.get(v).effects.forall(e => effectTenantOk(e, views.get(v))),
     views.get(v).effects.filter(e => e.cls == "B").forall(e => e.vref == remoteV),
     commitViewId == "",
-    views' = views.set(v, withStatus(views.get(v), "committing")),
+    views' = if (views.get(v).parent == "") views.set(v, withDelta(withStatus(views.get(v), "committing"), Set()))
+      else views.set(views.get(v).parent, withDelta(views.get(views.get(v).parent), views.get(views.get(v).parent).delta.union(views.get(v).delta))).set(v, withDelta(withStatus(views.get(v), "committing"), Set())),
+    mintedRefs' = mintedRefs.union(Set(v)),
     drainQueue' = views.get(v).effects,
     commitViewId' = v,
     knowledge' = knowledge,
@@ -484,7 +486,6 @@ module oikos_definition {
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
     fireCount' = fireCount,
-    mintedRefs' = mintedRefs,
   }
 
   action fireNext(e: Effect): bool = all {
@@ -528,11 +529,10 @@ module oikos_definition {
     commitViewId == v,
     drainQueue.size() == 0,
     views.get(v).parent == parent,
-    views' = if (parent == "") views.set(v, withEffectsHash(withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""), ""))
-      else views.set(parent, withDelta(views.get(parent), views.get(parent).delta.union(views.get(v).delta))).set(v, withEffectsHash(withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""), "")),
+    views' = views.set(v, withEffectsHash(withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""), "")),
     commitViewId' = "",
     drainQueue' = Set(),
-    mintedRefs' = mintedRefs.union(Set(v)),
+    mintedRefs' = mintedRefs,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -1745,4 +1745,5 @@ module oikos_definition {
   run attachBudgetTest = init.then(attachCompute(5)).expect(attachLatency == 5 and invAttachBudget)
   run signOutputTest = init.then(signOutput("v0")).expect(verifyEvidence(signedOutputs.get("v0"), "v0", "t1") and invSignedVerify)
   run forkManyTest = init.then(abortView("v1")).then(forkMany).expect(views.get("v1").parent == "v0" and views.get("v2").parent == "v0" and invI003)
+  run deltaMergeTest = init.then(submitA("v1")).then(beginCommit("v1")).expect(views.get("v0").delta.contains("m1") and views.get("v1").delta.size() == 0 and mintedRefs.contains("v1"))
 }
