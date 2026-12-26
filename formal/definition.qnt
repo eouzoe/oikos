@@ -138,6 +138,14 @@ module oikos_definition {
   var running: Set[str]
   var leaseEpoch: str -> int
   var schedEpoch: int
+  var queueWait: int
+  var lastSeq: int
+  var prevSeq: int
+
+  type Attestation = { view: str, seq: int, heartbeat: bool, events: Set[str], sig_valid: bool }
+
+  pure def acceptEvidence(att: Attestation, last: int): bool =
+    att.sig_valid and att.heartbeat and att.seq > last
 
   pure def capValid(c: Cap, at: int): bool =
     c.ttl == 0 or c.ttl > at
@@ -195,9 +203,19 @@ module oikos_definition {
     effects: Set(), fired: Set(),
     namespace: Set("blk-a"), status: "active", drain: "",
   }
+  pure val initialGrandchild: View = {
+    tenant: "t1", parent: "v1", caps: Set(childCapOk),
+    effects: Set(), fired: Set(),
+    namespace: Set("blk-a"), status: "active", drain: "",
+  }
+  pure def freshChild(parentKey: str, parentView: View): View = {
+    tenant: parentView.tenant, parent: parentKey, caps: Set(childCapOk),
+    effects: Set(), fired: Set(),
+    namespace: parentView.namespace, status: "active", drain: "",
+  }
 
   action init = all {
-    views' = Map("v0" -> initialRoot, "v1" -> initialChild),
+    views' = Map("v0" -> initialRoot, "v1" -> initialChild, "v2" -> initialGrandchild),
     knowledge' = Map("t1" -> Set(), "t2" -> Set()),
     remoteV' = 1,
     commitRemoteV' = 0,
@@ -207,6 +225,9 @@ module oikos_definition {
     running' = Set(),
     leaseEpoch' = Map("job-a" -> 0, "job-b" -> 0),
     schedEpoch' = 1,
+    queueWait' = 0,
+    lastSeq' = 0,
+    prevSeq' = 0,
   }
 
   action submitC(v: str): bool = all {
@@ -221,6 +242,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action submitB(v: str): bool = all {
@@ -235,6 +259,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action commitView(v: str): bool = all {
@@ -250,6 +277,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action abortView(v: str): bool = all {
@@ -264,6 +294,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action attackerFire(v: str, e: Effect): bool = all {
@@ -279,6 +312,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action attackerRead(v: str, h: str): bool = all {
@@ -293,6 +329,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action bumpRemote: bool = all {
@@ -306,6 +345,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action reFork: bool = all {
@@ -320,14 +362,20 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action tick: bool = all {
+    queue.size() == 0 or queueWait < 3,
     now' = now + 1,
     views' = Map(
       "v0" -> expireView(views.get("v0"), now + 1),
       "v1" -> expireView(views.get("v1"), now + 1),
+      "v2" -> expireView(views.get("v2"), now + 1),
     ),
+    queueWait' = if (queue.size() > 0) queueWait + 1 else 0,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -336,6 +384,8 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   pure def revokeEverywhere(v: View, target: Cap): View = {
@@ -349,6 +399,7 @@ module oikos_definition {
     views' = Map(
       "v0" -> revokeEverywhere(views.get("v0"), target),
       "v1" -> revokeEverywhere(views.get("v1"), target),
+      "v2" -> revokeEverywhere(views.get("v2"), target),
     ),
     revokedCaps' = revokedCaps.union(Set(target)),
     knowledge' = knowledge,
@@ -359,6 +410,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action enqueue(t: str): bool = all {
@@ -372,6 +426,9 @@ module oikos_definition {
     running' = running,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action admit(t: str): bool = all {
@@ -379,6 +436,7 @@ module oikos_definition {
     running.size() < 2,
     running' = running.union(Set(t)),
     queue' = queue.filter(x => x != t),
+    queueWait' = 0,
     leaseEpoch' = leaseEpoch.set(t, schedEpoch),
     views' = views,
     knowledge' = knowledge,
@@ -387,11 +445,16 @@ module oikos_definition {
     now' = now,
     revokedCaps' = revokedCaps,
     schedEpoch' = schedEpoch,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action freezeAll: bool = all {
     schedEpoch' = schedEpoch + 1,
     running' = Set(),
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -415,6 +478,9 @@ module oikos_definition {
     queue' = queue,
     leaseEpoch' = leaseEpoch,
     schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action enqueueStep = {
@@ -435,6 +501,52 @@ module oikos_definition {
   action revokeStep = {
     nondet target = Set(rootCap, childCapOk).oneOf()
     revokeCap(target)
+  }
+
+  action forkView(child: str, parent: str): bool = all {
+    views.get(parent).status == "active",
+    views' = views.set(child, freshChild(parent, views.get(parent))),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action submitEvidence(att: Attestation): bool = all {
+    acceptEvidence(att, lastSeq),
+    lastSeq' = att.seq,
+    prevSeq' = lastSeq,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+  }
+
+  action forkStep1 = forkView("v1", "v0")
+  action forkStep2 = forkView("v2", "v1")
+
+  action evidenceStep = {
+    nondet att = Set(
+      { view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true },
+      { view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: false },
+      { view: "v1", seq: 0, heartbeat: false, events: Set(), sig_valid: true },
+    ).oneOf()
+    submitEvidence(att)
   }
 
   action submitCStep = {
@@ -484,6 +596,9 @@ module oikos_definition {
     admitStep,
     freezeAll,
     completeStep,
+    forkStep1,
+    forkStep2,
+    evidenceStep,
   }
 
   val invI002 = views.keys().forall(k => i002(views.get(k)))
@@ -502,6 +617,8 @@ module oikos_definition {
     views.get(k).caps.forall(c => not(revokedCaps.exists(r => capNarrows(c, r)))))
   val invLeaseFence = running.forall(t => leaseEpoch.get(t) == schedEpoch)
   val invAdmission = running.size() <= 2
+  val invFairBound = queueWait <= 3
+  val invSeqMono = lastSeq >= prevSeq
   val invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
@@ -531,4 +648,7 @@ module oikos_definition {
   run ttlTest = init.then(tick).expect(capValid(childCapOk, 100) and not(capValid(childCapOk, 700)) and invTtl)
   run revokeTest = init.then(revokeCap(rootCap)).expect(views.get("v1").caps.size() == 0 and views.get("v0").caps.size() == 0 and invRevoke)
   run migrationTest = init.then(submitC("v0")).expect(reachableBlocks(Map("blk-a" -> Set("blk-b"), "blk-b" -> Set()), Set("blk-a")) == Set("blk-a", "blk-b") and missingBlocks(Set("blk-a", "blk-b"), Set("blk-a")) == Set("blk-b"))
+  run forkChainTest = init.then(forkStep2).expect(views.get("v2").parent == "v1" and invI003)
+  run fairBoundTest = init.then(enqueue("job-a")).then(tick).then(tick).expect(queueWait == 2 and invFairBound)
+  run evidenceTest = init.then(submitEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
 }
