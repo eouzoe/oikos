@@ -90,7 +90,7 @@ jobs:
           quint parse formal/migration.qnt
           quint run formal/definition.qnt
           quint run formal/migration.qnt
-          quint verify formal/definition.qnt --max-steps=12 --invariants=invI001,invI002,invI003,invDrain,invClassB,invConfinement,invMediation,invTtl,invRevoke,invLeaseFence,invAdmission,invFairBound,invSeqMono,invRevokeScope,invEgressLog,invFiredTenant,invAtMostOnceC,invDescendantI002
+          quint verify formal/definition.qnt --max-steps=12 --invariants=invI001,invI002,invI003,invDrain,invClassB,invConfinement,invMediation,invTtl,invRevoke,invLeaseFence,invAdmission,invFairBound,invSeqMono,invRevokeScope,invEgressLog,invFiredTenant,invAtMostOnceC,invDescendantI002,invMintedRef,invAbortClean
           quint verify formal/migration.qnt --max-steps=12
   perf:
     runs-on: ubuntu-latest

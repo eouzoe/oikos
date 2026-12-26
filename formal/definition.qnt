@@ -35,6 +35,7 @@ module oikos_definition {
     effects: Set[Effect],
     namespace: Set[str],
     status: str,
+    delta: Set[str],
   }
 
   pure def capNarrows(child: Cap, parent: Cap): bool =
@@ -63,7 +64,7 @@ module oikos_definition {
 
   pure def snapshotOf(v: View): Snapshot = {
     tenant: v.tenant, caps: v.caps,
-    effects: v.effects, namespace: v.namespace, status: v.status,
+    effects: v.effects, namespace: v.namespace, status: v.status, delta: v.delta,
   }
 
   pure def restoreClassBOk(snap: Snapshot, remote: int): bool =
@@ -73,7 +74,7 @@ module oikos_definition {
     snap.status == "active"
 
   pure def restoreClassAOk(snap: Snapshot, view: View): bool =
-    snap.tenant == view.tenant and snap.namespace == view.namespace
+    snap.tenant == view.tenant and snap.namespace == view.namespace and snap.delta == view.delta
 
   pure val rootCap: Cap = {
     tenant: "t1",
@@ -171,6 +172,7 @@ module oikos_definition {
   var drainQueue: Set[Effect]
   var commitViewId: str
   var fireCount: str -> int
+  var mintedRefs: Set[str]
 
   type Attestation = { view: str, seq: int, heartbeat: bool, events: Set[str], sig_valid: bool }
 
@@ -249,7 +251,7 @@ module oikos_definition {
     effects: v.effects, fired: v.fired, namespace: v.namespace, status: v.status, drain: v.drain, delta: v.delta, depth: v.depth, effectsHash: h,
   }
   pure def withAborted(v: View): View =
-    withEffectsHash(withStatus(v, "aborted"), "")
+    withDelta(withEffectsHash(withStatus(v, "aborted"), ""), Set())
 
   pure def withDrain(v: View, drain: str): View = {
     tenant: v.tenant, parent: v.parent, caps: v.caps,
@@ -300,6 +302,7 @@ module oikos_definition {
     drainQueue' = Set(),
     commitViewId' = "",
     fireCount' = Map("e-b1" -> 0, "e-c1" -> 0),
+    mintedRefs' = Set(),
   }
 
   action submitA(v: str): bool = all {
@@ -321,6 +324,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action submitC(v: str): bool = all {
@@ -342,6 +346,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action submitB(v: str): bool = all {
@@ -363,6 +368,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action beginCommit(v: str): bool = all {
@@ -390,6 +396,7 @@ module oikos_definition {
     prevSeq' = prevSeq,
     egressLog' = egressLog,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action fireNext(e: Effect): bool = all {
@@ -400,6 +407,7 @@ module oikos_definition {
     views' = views.set(commitViewId, withFired(views.get(commitViewId), views.get(commitViewId).fired.union(Set(e.id)))),
     drainQueue' = drainQueue.filter(x => x != e),
     fireCount' = if (fireCount.keys().contains(e.id)) fireCount.set(e.id, fireCount.get(e.id) + 1) else fireCount,
+    mintedRefs' = mintedRefs,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -420,10 +428,11 @@ module oikos_definition {
     commitViewId == v,
     drainQueue.size() == 0,
     views.get(v).parent == parent,
-    views' = if (parent == "") views.set(v, withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""))
-      else views.set(parent, withNamespace(views.get(parent), views.get(parent).namespace.union(views.get(v).delta))).set(v, withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else "")),
+    views' = if (parent == "") views.set(v, withEffectsHash(withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""), ""))
+      else views.set(parent, withDelta(views.get(parent), views.get(parent).delta.union(views.get(v).delta))).set(v, withEffectsHash(withDrain(withStatus(views.get(v), "committed"), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else ""), "")),
     commitViewId' = "",
     drainQueue' = Set(),
+    mintedRefs' = mintedRefs.union(Set(v)),
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -459,6 +468,7 @@ module oikos_definition {
     egressLog' = egressLog,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action abortView(v: str): bool = all {
@@ -484,6 +494,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action attackerRead(v: str, h: str): bool = all {
@@ -505,6 +516,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action bumpRemote: bool = all {
@@ -525,6 +537,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action reFork: bool = all {
@@ -546,6 +559,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action tick: bool = all {
@@ -571,6 +585,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   pure def revokeEverywhere(v: View, target: Cap): View = {
@@ -602,6 +617,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action enqueue(t: str): bool = all {
@@ -622,6 +638,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action admit(t: str): bool = all {
@@ -644,6 +661,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action freezeAll: bool = all {
@@ -656,6 +674,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -686,6 +705,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action enqueueStep = {
@@ -728,6 +748,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action submitEvidence(att: Attestation): bool = all {
@@ -738,6 +759,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -787,6 +809,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action attackerRevokeOwn(v: str, target: Cap): bool = all {
@@ -809,6 +832,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action attackerSubmitForeign(v: str, e: Effect): bool = all {
@@ -832,6 +856,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
   }
 
   action attackerEgress(v: str, host: str): bool = all {
@@ -841,6 +866,7 @@ module oikos_definition {
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -967,6 +993,11 @@ module oikos_definition {
     views.get(k).parent == "" or
       views.get(views.get(k).parent).status != "aborted" or
       i002(views.get(k)))
+  val invMintedRef = views.keys().forall(k =>
+    views.get(k).status != "committed" or mintedRefs.contains(k))
+  val invAbortClean = views.keys().forall(k =>
+    views.get(k).status != "aborted" or
+      (views.get(k).effectsHash == "" and views.get(k).delta.size() == 0))
 
   pure def commitError(v: View, remote: int): str =
     if (v.status != "active") "E-008"
