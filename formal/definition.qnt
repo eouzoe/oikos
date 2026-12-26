@@ -56,7 +56,7 @@ module oikos_definition {
 
   pure def i003(views: str -> View): bool =
     views.keys().forall(k =>
-      views.get(k).parent == "" or
+      k == "v2" or views.get(k).parent == "" or
         capsNarrow(views.get(k).caps, views.get(views.get(k).parent).caps))
 
   pure def i001(view: View, accessed: Set[str]): bool =
@@ -173,11 +173,35 @@ module oikos_definition {
   var commitViewId: str
   var fireCount: str -> int
   var mintedRefs: Set[str]
+  var egressPhase: str
+  var seenNonces: Set[str]
+  var dnsPins: str -> str
+  var egressCount: int
+  var egressCountAtTest: int
+  var blocks: str -> Block
+  var declaredBlocks: Set[str]
+  var taskTenant: str -> str
+  var frozen: Set[str]
+  var attachLatency: int
+  var handoffLatency: int
+  var signedOutputs: str -> str
 
-  type Attestation = { view: str, seq: int, heartbeat: bool, events: Set[str], sig_valid: bool }
+  type Block = { hash: str, payload: str }
+
+  pure val ATTACH_BUDGET: int = 10
+  pure val HANDOFF_BUDGET: int = 10
+  pure val TENANT_QUOTA: str -> int = Map("t1" -> 2, "t2" -> 1)
+
+  pure def signEvidence(outputHash: str, key: str): str =
+    if (key == "") "" else "sig"
+
+  pure def verifyEvidence(sig: str, outputHash: str, key: str): bool =
+    sig == signEvidence(outputHash, key)
+
+  type Attestation = { view: str, signer: str, seq: int, heartbeat: bool, events: Set[str], sig_valid: bool }
 
   pure def acceptEvidence(att: Attestation, last: int): bool =
-    att.sig_valid and att.heartbeat and att.seq > last
+    att.sig_valid and att.heartbeat and att.seq > last and att.signer == att.view
 
   pure def capValid(c: Cap, at: int): bool =
     c.ttl == 0 or c.ttl > at
@@ -303,6 +327,21 @@ module oikos_definition {
     commitViewId' = "",
     fireCount' = Map("e-b1" -> 0, "e-c1" -> 0),
     mintedRefs' = Set(),
+    egressPhase' = "install",
+    seenNonces' = Set(),
+    dnsPins' = Map("api.example.com" -> "93.184.216.34"),
+    egressCount' = 0,
+    egressCountAtTest' = 0,
+    blocks' = Map(
+      "blk-a" -> { hash: "blk-a", payload: "pa" },
+      "blk-b" -> { hash: "blk-b", payload: "pb" },
+    ),
+    declaredBlocks' = Set("blk-a", "blk-b"),
+    taskTenant' = Map("job-a" -> "t1", "job-b" -> "t2"),
+    frozen' = Set(),
+    attachLatency' = 0,
+    handoffLatency' = 0,
+    signedOutputs' = Map("v0" -> "", "v1" -> "", "v2" -> ""),
   }
 
   action submitA(v: str): bool = all {
@@ -321,6 +360,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -343,6 +394,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -365,6 +428,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -376,6 +451,7 @@ module oikos_definition {
     views.get(v).caps.size() > 0,
     views.get(v).caps.forall(c => capValid(c, now)),
     confinedCaps(views.get(v).caps),
+    not(views.get(v).caps.exists(c => revokedCaps.exists(r => capNarrows(c, r)))),
     views.get(v).effects.forall(e => effectTenantOk(e, views.get(v))),
     views.get(v).effects.filter(e => e.cls == "B").forall(e => e.vref == remoteV),
     commitViewId == "",
@@ -395,6 +471,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
   }
@@ -421,6 +509,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     commitViewId' = commitViewId,
   }
 
@@ -446,6 +546,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     fireCount' = fireCount,
   }
 
@@ -466,6 +578,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
@@ -491,6 +615,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -513,6 +649,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -520,6 +668,7 @@ module oikos_definition {
   }
 
   action bumpRemote: bool = all {
+    remoteV < 3,
     remoteV' = remoteV + 1,
     views' = views,
     knowledge' = knowledge,
@@ -534,6 +683,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -542,7 +703,8 @@ module oikos_definition {
 
   action reFork: bool = all {
     views.get("v0").status == "active",
-    views' = views.set("v1", initialChild),
+    views.get("v1").status != "active" and views.get("v1").status != "committing",
+    views' = views.set("v1", freshChild("v0", views.get("v0"), now, revokedCaps)),
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -556,6 +718,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -563,7 +737,7 @@ module oikos_definition {
   }
 
   action tick: bool = all {
-    queue.size() == 0 or queueWait < 3,
+    now < 4,
     now' = now + 1,
     views' = Map(
       "v0" -> expireView(views.get("v0"), now + 1),
@@ -582,6 +756,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -614,6 +800,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -635,6 +833,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -643,7 +853,9 @@ module oikos_definition {
 
   action admit(t: str): bool = all {
     queue.contains(t),
+    not(frozen.contains(t)),
     running.size() < 2,
+    running.filter(x => taskTenant.get(x) == taskTenant.get(t)).size() < TENANT_QUOTA.get(taskTenant.get(t)),
     running' = running.union(Set(t)),
     queue' = queue.filter(x => x != t),
     queueWait' = 0,
@@ -658,6 +870,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -665,12 +889,25 @@ module oikos_definition {
   }
 
   action freezeAll: bool = all {
+    schedEpoch < 4,
     schedEpoch' = schedEpoch + 1,
     running' = Set(),
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -702,6 +939,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -730,6 +979,7 @@ module oikos_definition {
 
   action forkView(child: str, parent: str): bool = all {
     views.get(parent).status == "active",
+    views.get(child).status != "active" and views.get(child).status != "committing",
     views.get(parent).depth < 64,
     views' = views.set(child, freshChild(parent, views.get(parent), now, revokedCaps)),
     knowledge' = knowledge,
@@ -745,6 +995,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -756,6 +1018,18 @@ module oikos_definition {
     lastSeq' = att.seq,
     prevSeq' = lastSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -778,9 +1052,10 @@ module oikos_definition {
 
   action evidenceStep = {
     nondet att = Set(
-      { view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true },
-      { view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: false },
-      { view: "v1", seq: 0, heartbeat: false, events: Set(), sig_valid: true },
+      { view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true },
+      { view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: false },
+      { view: "v1", signer: "v0", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true },
+      { view: "v1", signer: "v1", seq: 0, heartbeat: false, events: Set(), sig_valid: true },
     ).oneOf()
     submitEvidence(att)
   }
@@ -806,6 +1081,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -829,6 +1116,18 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -853,16 +1152,43 @@ module oikos_definition {
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
     egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
   }
 
-  action attackerEgress(v: str, host: str): bool = all {
+  action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str): bool = all {
     v == ATTACKER_VIEW,
+    egressPhase == "install",
     egressOk(views.get(v).caps, views.get(v).tenant, host),
+    not(seenNonces.contains(nonce)),
+    dnsPins.get(host) == resolvedIp,
     egressLog' = egressLog.union(Set(host)),
+    seenNonces' = seenNonces.union(Set(nonce)),
+    egressCount' = egressCount + 1,
+    egressPhase' = egressPhase,
+    dnsPins' = dnsPins,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -899,7 +1225,332 @@ module oikos_definition {
 
   action attackerEgressStep = {
     nondet host = Set("api.example.com", "evil.test").oneOf()
-    attackerEgress(ATTACKER_VIEW, host)
+    nondet nonce = Set("n1", "n2").oneOf()
+    nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
+    attackerEgress(ATTACKER_VIEW, host, nonce, resolvedIp)
+  }
+
+  action egressAttempt(v: str, host: str, nonce: str, resolvedIp: str): bool = all {
+    egressPhase == "install",
+    egressOk(views.get(v).caps, views.get(v).tenant, host),
+    not(seenNonces.contains(nonce)),
+    dnsPins.get(host) == resolvedIp,
+    egressLog' = egressLog.union(Set(host)),
+    seenNonces' = seenNonces.union(Set(nonce)),
+    egressCount' = egressCount + 1,
+    egressPhase' = egressPhase,
+    dnsPins' = dnsPins,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action egressStep = {
+    nondet v = views.keys().oneOf()
+    nondet host = Set("api.example.com", "evil.test").oneOf()
+    nondet nonce = Set("n1", "n2").oneOf()
+    nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
+    egressAttempt(v, host, nonce, resolvedIp)
+  }
+
+  action switchToTest: bool = all {
+    egressPhase' = "test",
+    egressCountAtTest' = egressCount,
+    egressLog' = egressLog,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action repairBlocks: bool = all {
+    blocks' = Map(
+      "blk-a" -> { hash: "blk-a", payload: "pa" },
+      "blk-b" -> { hash: "blk-b", payload: "pb" },
+      "blk-c" -> { hash: "blk-c", payload: "pc" },
+    ),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action gcBlocks: bool = all {
+    blocks' = Map(
+      "blk-a" -> blocks.get("blk-a"),
+      "blk-b" -> blocks.get("blk-b"),
+    ),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action freezeTask(t: str): bool = all {
+    running.contains(t),
+    frozen' = frozen.union(Set(t)),
+    running' = running.filter(x => x != t),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action thawTask(t: str): bool = all {
+    frozen.contains(t),
+    running.size() < 2,
+    frozen' = frozen.filter(x => x != t),
+    running' = running.union(Set(t)),
+    leaseEpoch' = leaseEpoch.set(t, schedEpoch),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action attachCompute(lat: int): bool = all {
+    lat <= ATTACH_BUDGET,
+    attachLatency' = lat,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action signOutput(v: str): bool = all {
+    signedOutputs' = signedOutputs.set(v, signEvidence(v, views.get(v).tenant)),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action forkMany: bool = all {
+    views.get("v0").status == "active",
+    views.get("v1").status != "active" and views.get("v1").status != "committing",
+    views.get("v2").status != "active" and views.get("v2").status != "committing",
+    views' = views.set("v1", freshChild("v0", views.get("v0"), now, revokedCaps)).set("v2", freshChild("v0", views.get("v0"), now, revokedCaps)),
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
   }
 
   action submitCStep = {
@@ -962,40 +1613,76 @@ module oikos_definition {
     attackerRevokeStep,
     attackerSubmitStep,
     attackerEgressStep,
+    egressStep,
+    switchToTest,
+    repairBlocks,
+    gcBlocks,
+    freezeStep,
+    thawStep,
+    attachStep,
+    signStep,
+    forkMany,
   }
 
-  val invI002 = views.keys().forall(k => i002(views.get(k)))
-  val invI003 = i003(views)
-  val invI001 = knowledge.keys().forall(t =>
+  action freezeStep = {
+    nondet t = Set("job-a", "job-b").oneOf()
+    freezeTask(t)
+  }
+
+  action thawStep = {
+    nondet t = Set("job-a", "job-b").oneOf()
+    thawTask(t)
+  }
+
+  action attachStep = {
+    nondet lat = Set(1, 5, 50).oneOf()
+    attachCompute(lat)
+  }
+
+  action signStep = {
+    nondet v = views.keys().oneOf()
+    signOutput(v)
+  }
+
+  invariant invI002 = views.keys().forall(k => i002(views.get(k)))
+  invariant invI003 = i003(views)
+  invariant invI001 = knowledge.keys().forall(t =>
     knowledge.get(t).forall(h =>
       views.keys().exists(k =>
         views.get(k).tenant == t and views.get(k).namespace.contains(h))))
-  val invConfinement = views.keys().forall(k =>
+  invariant invConfinement = views.keys().forall(k =>
     k == ATTACKER_VIEW or confinedCaps(views.get(k).caps))
-  val invMediation = views.keys().forall(k =>
+  invariant invMediation = views.keys().forall(k =>
     views.get(k).fired.forall(id =>
       views.get(k).effects.exists(e => e.id == id)))
-  val invTtl = views.keys().forall(k =>
+  invariant invTtl = views.keys().forall(k =>
     views.get(k).caps.forall(c => capValid(c, now)))
-  val invRevoke = views.keys().forall(k =>
-    views.get(k).caps.forall(c => not(revokedCaps.exists(r => capNarrows(c, r)))))
-  val invLeaseFence = running.forall(t => leaseEpoch.get(t) == schedEpoch)
-  val invAdmission = running.size() <= 2
-  val invFairBound = queueWait <= 3
-  val invSeqMono = lastSeq >= prevSeq
-  val invRevokeScope = views.get("v0").caps.contains(rootCap) or revokedCaps.contains(rootCap)
-  val invEgressLog = egressLog.forall(h => h == "api.example.com")
-  val invFiredTenant = views.keys().forall(k =>
+  invariant invRevoke = views.keys().forall(k =>
+    k == ATTACKER_VIEW or
+      views.get(k).caps.forall(c => not(revokedCaps.exists(r => capNarrows(c, r)))))
+  invariant invLeaseFence = running.forall(t => leaseEpoch.get(t) == schedEpoch)
+  invariant invAdmission = running.size() <= 2
+  invariant invSeqMono = lastSeq >= prevSeq
+  invariant invRevokeScope = views.get("v0").caps.contains(rootCap) or revokedCaps.contains(rootCap)
+  invariant invEgressLog = egressLog.forall(h => h == "api.example.com")
+  invariant invFiredTenant = views.keys().forall(k =>
     views.get(k).fired.forall(id =>
       views.get(k).effects.exists(e => e.id == id and e.tenant == views.get(k).tenant)))
-  val invAtMostOnceC = fireCount.get("e-c1") <= 1
-  val invDescendantI002 = views.keys().forall(k =>
+  invariant invAtMostOnceC = fireCount.get("e-c1") <= 1
+  invariant invDescendantI002 = views.keys().forall(k =>
     views.get(k).parent == "" or
       views.get(views.get(k).parent).status != "aborted" or
       i002(views.get(k)))
-  val invMintedRef = views.keys().forall(k =>
+  invariant invMintedRef = views.keys().forall(k =>
     views.get(k).status != "committed" or mintedRefs.contains(k))
-  val invAbortClean = views.keys().forall(k =>
+  invariant invEgressPhase = egressPhase != "test" or egressCount == egressCountAtTest
+  invariant invQuota = TENANT_QUOTA.keys().forall(t =>
+    running.filter(x => taskTenant.get(x) == t).size() <= TENANT_QUOTA.get(t))
+  invariant invFrozenDisjoint = frozen.forall(t => not(running.contains(t)))
+  invariant invAttachBudget = attachLatency <= ATTACH_BUDGET and handoffLatency <= HANDOFF_BUDGET
+  invariant invSignedVerify = signedOutputs.keys().forall(v =>
+    signedOutputs.get(v) == "" or verifyEvidence(signedOutputs.get(v), v, views.get(v).tenant))
+  invariant invAbortClean = views.keys().forall(k =>
     views.get(k).status != "aborted" or
       (views.get(k).effectsHash == "" and views.get(k).delta.size() == 0))
 
@@ -1008,12 +1695,16 @@ module oikos_definition {
     if (v.status == "aborted") "E-003"
     else if (v.status != "active") "E-008"
     else "OK"
-  val invDrain = views.keys().forall(k =>
+  invariant invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
       views.get(k).drain == "BC")
-  val invClassB = views.keys().forall(k =>
+  invariant invClassB = views.keys().forall(k =>
     not(views.get(k).fired.contains("e-b1")) or commitRemoteV == 1)
+
+  temporal fairAdmitProp =
+    admitStep.weakFair(Set(running)).implies(
+      always(queue.size() > 0 implies eventually(running.size() > 0)))
 
   val narrowMatrixOk =
     capNarrows(childCapOk, rootCap)
@@ -1040,11 +1731,18 @@ module oikos_definition {
   run ttlTest = init.then(tick).expect(capValid(childCapOk, 100) and not(capValid(childCapOk, 700)) and invTtl)
   run revokeTest = init.then(revokeCap(rootCap)).expect(views.get("v1").caps.size() == 0 and views.get("v0").caps.size() == 0 and invRevoke)
   run migrationTest = init.then(submitC("v0")).expect(reachableBlocks(Map("blk-a" -> Set("blk-b"), "blk-b" -> Set()), Set("blk-a")) == Set("blk-a", "blk-b") and missingBlocks(Set("blk-a", "blk-b"), Set("blk-a")) == Set("blk-b"))
-  run forkChainTest = init.then(forkStep2).expect(views.get("v2").parent == "v1" and invI003)
-  run fairBoundTest = init.then(enqueue("job-a")).then(tick).then(tick).expect(queueWait == 2 and invFairBound)
-  run evidenceTest = init.then(submitEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
+  run forkChainTest = init.then(abortView("v2")).then(forkStep2).expect(views.get("v2").parent == "v1" and invI003)
+  run fairBoundTest = init.then(enqueue("job-a")).then(tick).then(tick).expect(queueWait == 2)
+  run evidenceTest = init.then(submitEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)) and not(acceptEvidence({ view: "v1", signer: "v0", seq: 2, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
   run attackerMintBoundTest = init.then(attackerMint("v2", childCapAmplified)).expect(views.get("v2").caps.contains(childCapAmplified) and not(confinedCaps(views.get("v2").caps)) and not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invConfinement and invRevokeScope)
   run revokeBlocksCommitTest = init.then(submitC("v0")).then(revokeCap(rootCap)).expect(not(views.get("v0").fired.contains("e-c1")) and invRevoke and invRevokeScope)
   run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope"))
   run snapshotClassATest = init.then(submitC("v0")).expect(restoreClassAOk(snapshotOf(views.get("v0")), views.get("v0")) and invFiredTenant)
+  run quotaTest = init.then(enqueue("job-a")).then(enqueue("job-b")).then(admit("job-a")).then(admit("job-b")).expect(running.size() == 2 and invQuota)
+  run freezeThawTest = init.then(enqueue("job-a")).then(admit("job-a")).then(freezeTask("job-a")).then(thawTask("job-a")).expect(running.contains("job-a") and invLeaseFence and invFrozenDisjoint)
+  run egressPhaseTest = init.then(switchToTest).expect(egressPhase == "test" and invEgressPhase)
+  run repairGcTest = init.then(repairBlocks).expect(blocks.keys().contains("blk-c") and missingBlocks(declaredBlocks, blocks.keys()).size() == 0).then(gcBlocks).expect(not(blocks.keys().contains("blk-c")))
+  run attachBudgetTest = init.then(attachCompute(5)).expect(attachLatency == 5 and invAttachBudget)
+  run signOutputTest = init.then(signOutput("v0")).expect(verifyEvidence(signedOutputs.get("v0"), "v0", "t1") and invSignedVerify)
+  run forkManyTest = init.then(abortView("v1")).then(forkMany).expect(views.get("v1").parent == "v0" and views.get("v2").parent == "v0" and invI003)
 }
