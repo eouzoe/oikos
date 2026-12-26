@@ -76,6 +76,22 @@ jobs:
         run: |
           devenv build outputs.systems-agent-001 | jq -r '.["outputs.systems-agent-001"]' | cachix push "$CACHIX_CACHE"
           devenv build outputs.rollouts-agent-001 | jq -r '.["outputs.rollouts-agent-001"]' | cachix push "$CACHIX_CACHE"
+  formal-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - run: |
+          npm install -g @informalsystems/quint@0.35.1
+          quint version
+          quint parse formal/definition.qnt
+          quint parse formal/migration.qnt
+          quint run formal/definition.qnt
+          quint run formal/migration.qnt
+          quint verify formal/definition.qnt --max-steps=12 --invariants=invI001,invI002,invI003,invDrain,invClassB
+          quint verify formal/migration.qnt --max-steps=12
   perf:
     runs-on: ubuntu-latest
     timeout-minutes: 20
