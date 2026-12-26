@@ -127,7 +127,7 @@ if [ "$pointer_mode" -eq 1 ]; then
   exit 0
 fi
 
-if [ ! -f default.nix ]; then
+if [ ! -f devenv.nix ]; then
   repo_url="${OIKOS_REPO_URL:-https://github.com/eouzoe/oikos}"
   dest="${OIKOS_DIR:-$HOME/oikos}"
   echo "no repository found here; fetching $repo_url at commit $OIKOS_REPO_COMMIT into $dest"
@@ -166,7 +166,9 @@ EOF
 fi
 
 echo "building homes.$name ..."
-nix-build "${NIX_OPTS[@]}" -A "homes.$name" -o result
+devenv_path="$(nix-build "${NIX_OPTS[@]}" --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+activation="$("$devenv_path/bin/devenv" build "outputs.homes-$name" 2>/dev/null | sed -E 's/.*(\/nix\/store\/[^"]+).*/\1/')"
+ln -sfn "$activation" result
 ./result/activate
 echo "done in $((SECONDS - t0))s: agent environment active for $USER (host: $name)"
 echo "one-time per machine: log in to your coding agent (for example run: claude) and complete its sign-in"
