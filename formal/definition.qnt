@@ -214,6 +214,26 @@ module oikos_definition {
       c.tenant == tenant and c.ops.contains("net") and c.hosts.contains(host)
         and POLICY_BOUND.exists(p => capNarrows(c, p)))
 
+  pure val DENIED_RESOLVED: Set[str] = Set("169.254.169.254", "10.0.0.5", "127.0.0.1", "::1")
+
+  pure def egressIpOk(ip: str): bool =
+    not(DENIED_RESOLVED.contains(ip))
+
+  pure val GUEST_SECCOMP_BLOCKED: Set[str] = Set(
+    "socket-unix",
+    "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register",
+    "ptrace",
+    "mount",
+    "kexec",
+    "bpf",
+    "unshare",
+  )
+
+  pure def seccompBlocks(syscall: str): bool =
+    GUEST_SECCOMP_BLOCKED.contains(syscall)
+
   pure def reachStep(edges: str -> Set[str], current: Set[str]): Set[str] =
     current.fold(Set(), (acc, x) => acc.union(edges.get(x))).union(current)
 
@@ -1176,6 +1196,7 @@ module oikos_definition {
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
     dnsPins.get(host) == resolvedIp,
+    egressIpOk(resolvedIp),
     egressLog' = egressLog.union(Set(host)),
     seenNonces' = seenNonces.union(Set(nonce)),
     egressCount' = egressCount + 1,
@@ -1235,6 +1256,7 @@ module oikos_definition {
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
     dnsPins.get(host) == resolvedIp,
+    egressIpOk(resolvedIp),
     egressLog' = egressLog.union(Set(host)),
     seenNonces' = seenNonces.union(Set(nonce)),
     egressCount' = egressCount + 1,
@@ -1736,7 +1758,7 @@ module oikos_definition {
   run evidenceTest = init.then(submitEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)) and not(acceptEvidence({ view: "v1", signer: "v0", seq: 2, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
   run attackerMintBoundTest = init.then(attackerMint("v2", childCapAmplified)).expect(views.get("v2").caps.contains(childCapAmplified) and not(confinedCaps(views.get("v2").caps)) and not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invConfinement and invRevokeScope)
   run revokeBlocksCommitTest = init.then(submitC("v0")).then(revokeCap(rootCap)).expect(not(views.get("v0").fired.contains("e-c1")) and invRevoke and invRevokeScope)
-  run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope"))
+  run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope") and egressIpOk("93.184.216.34") and not(egressIpOk("169.254.169.254")) and seccompBlocks("io_uring_setup") and seccompBlocks("socket-unix"))
   run snapshotClassATest = init.then(submitC("v0")).expect(restoreClassAOk(snapshotOf(views.get("v0")), views.get("v0")) and invFiredTenant)
   run quotaTest = init.then(enqueue("job-a")).then(enqueue("job-b")).then(admit("job-a")).then(admit("job-b")).expect(running.size() == 2 and invQuota)
   run freezeThawTest = init.then(enqueue("job-a")).then(admit("job-a")).then(freezeTask("job-a")).then(thawTask("job-a")).expect(running.contains("job-a") and invLeaseFence and invFrozenDisjoint)
