@@ -141,6 +141,7 @@ module oikos_definition {
   var queueWait: int
   var lastSeq: int
   var prevSeq: int
+  var egressLog: Set[str]
 
   type Attestation = { view: str, seq: int, heartbeat: bool, events: Set[str], sig_valid: bool }
 
@@ -175,6 +176,22 @@ module oikos_definition {
 
   pure def confinedCaps(caps: Set[Cap]): bool =
     caps.forall(c => POLICY_BOUND.exists(p => capNarrows(c, p)))
+
+  pure val ASSUMPTIONS: Set[str] = Set(
+    "hardware_correct",
+    "boot_establishes_invariants",
+    "dma_disabled_or_verified",
+    "timing_channels_out_of_scope",
+    "compiler_and_linker_correct",
+  )
+
+  pure val ATTACKER_VIEW: str = "v2"
+
+  pure def canMint(caps: Set[Cap], minted: Cap): bool =
+    caps.exists(p => capNarrows(minted, p))
+
+  pure def effectTenantOk(e: Effect, v: View): bool =
+    e.tenant == v.tenant
 
   pure def withEffects(v: View, effects: Set[Effect]): View = {
     tenant: v.tenant, parent: v.parent, caps: v.caps,
@@ -228,6 +245,7 @@ module oikos_definition {
     queueWait' = 0,
     lastSeq' = 0,
     prevSeq' = 0,
+    egressLog' = Set(),
   }
 
   action submitC(v: str): bool = all {
@@ -245,6 +263,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action submitB(v: str): bool = all {
@@ -262,10 +281,14 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action commitView(v: str): bool = all {
     views.get(v).status == "active",
+    views.get(v).caps.size() > 0,
+    views.get(v).caps.forall(c => capValid(c, now)),
+    views.get(v).effects.forall(e => effectTenantOk(e, views.get(v))),
     views.get(v).effects.filter(e => e.cls == "B").forall(e => e.vref == remoteV),
     views' = views.set(v, withDrain(withFired(withStatus(views.get(v), "committed"), views.get(v).effects.map(e => e.id)), if (cEffects(views.get(v)).size() > 0) "BC" else if (views.get(v).effects.size() > 0) "B" else "")),
     knowledge' = knowledge,
@@ -280,6 +303,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action abortView(v: str): bool = all {
@@ -297,6 +321,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action attackerFire(v: str, e: Effect): bool = all {
@@ -315,6 +340,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action attackerRead(v: str, h: str): bool = all {
@@ -332,6 +358,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action bumpRemote: bool = all {
@@ -348,6 +375,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action reFork: bool = all {
@@ -365,6 +393,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action tick: bool = all {
@@ -386,6 +415,7 @@ module oikos_definition {
     schedEpoch' = schedEpoch,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   pure def revokeEverywhere(v: View, target: Cap): View = {
@@ -413,6 +443,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action enqueue(t: str): bool = all {
@@ -429,6 +460,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action admit(t: str): bool = all {
@@ -447,6 +479,7 @@ module oikos_definition {
     schedEpoch' = schedEpoch,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action freezeAll: bool = all {
@@ -455,6 +488,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -481,6 +515,7 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action enqueueStep = {
@@ -518,12 +553,14 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+    egressLog' = egressLog,
   }
 
   action submitEvidence(att: Attestation): bool = all {
     acceptEvidence(att, lastSeq),
     lastSeq' = att.seq,
     prevSeq' = lastSeq,
+    egressLog' = egressLog,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -547,6 +584,108 @@ module oikos_definition {
       { view: "v1", seq: 0, heartbeat: false, events: Set(), sig_valid: true },
     ).oneOf()
     submitEvidence(att)
+  }
+
+  action attackerMint(v: str, minted: Cap): bool = all {
+    v == ATTACKER_VIEW,
+    canMint(views.get(v).caps, minted),
+    views' = views.set(v, {
+      tenant: views.get(v).tenant, parent: views.get(v).parent,
+      caps: views.get(v).caps.union(Set(minted)),
+      effects: views.get(v).effects, fired: views.get(v).fired,
+      namespace: views.get(v).namespace, status: views.get(v).status, drain: views.get(v).drain,
+    }),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+  }
+
+  action attackerRevokeOwn(v: str, target: Cap): bool = all {
+    v == ATTACKER_VIEW,
+    views.get(v).caps.contains(target),
+    views' = views.set(v, revokeEverywhere(views.get(v), target)),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+  }
+
+  action attackerSubmitForeign(v: str, e: Effect): bool = all {
+    v == ATTACKER_VIEW,
+    views.get(v).status == "active",
+    effectTenantOk(e, views.get(v)),
+    views' = views.set(v, withEffects(views.get(v), views.get(v).effects.union(Set(e)))),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+  }
+
+  action attackerEgress(v: str, host: str): bool = all {
+    v == ATTACKER_VIEW,
+    egressOk(views.get(v).caps, views.get(v).tenant, host),
+    egressLog' = egressLog.union(Set(host)),
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+  }
+
+  action attackerMintStep = {
+    nondet minted = Set(childCapOk, childCapAmplified, netCap).oneOf()
+    attackerMint(ATTACKER_VIEW, minted)
+  }
+
+  action attackerRevokeStep = {
+    nondet target = Set(rootCap, childCapOk).oneOf()
+    attackerRevokeOwn(ATTACKER_VIEW, target)
+  }
+
+  action attackerSubmitStep = {
+    nondet e = Set(effectB, effectC, { id: "e-x", cls: "C", tenant: "t2", vref: 0 }).oneOf()
+    attackerSubmitForeign(ATTACKER_VIEW, e)
+  }
+
+  action attackerEgressStep = {
+    nondet host = Set("api.example.com", "evil.test").oneOf()
+    attackerEgress(ATTACKER_VIEW, host)
   }
 
   action submitCStep = {
@@ -599,6 +738,10 @@ module oikos_definition {
     forkStep1,
     forkStep2,
     evidenceStep,
+    attackerMintStep,
+    attackerRevokeStep,
+    attackerSubmitStep,
+    attackerEgressStep,
   }
 
   val invI002 = views.keys().forall(k => i002(views.get(k)))
@@ -619,6 +762,8 @@ module oikos_definition {
   val invAdmission = running.size() <= 2
   val invFairBound = queueWait <= 3
   val invSeqMono = lastSeq >= prevSeq
+  val invRevokeScope = views.get("v0").caps.contains(rootCap) or revokedCaps.contains(rootCap)
+  val invEgressLog = egressLog.forall(h => h == "api.example.com")
   val invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
@@ -651,4 +796,7 @@ module oikos_definition {
   run forkChainTest = init.then(forkStep2).expect(views.get("v2").parent == "v1" and invI003)
   run fairBoundTest = init.then(enqueue("job-a")).then(tick).then(tick).expect(queueWait == 2 and invFairBound)
   run evidenceTest = init.then(submitEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
+  run attackerMintBoundTest = init.then(attackerMint("v2", childCapOk)).expect(canMint(views.get("v2").caps, childCapOk) and not(canMint(views.get("v2").caps, childCapAmplified)) and invConfinement and invRevokeScope)
+  run revokeBlocksCommitTest = init.then(submitC("v0")).then(revokeCap(rootCap)).expect(not(views.get("v0").fired.contains("e-c1")) and invRevoke and invRevokeScope)
+  run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope"))
 }
