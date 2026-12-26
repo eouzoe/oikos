@@ -87,6 +87,12 @@ module oikos_definition {
     ops: Set("read"),
     ttl: 600,
   }
+  pure val netCap: Cap = {
+    tenant: "t1",
+    path_segments: Set("/ws", "api.example.com"),
+    ops: Set("read", "net"),
+    ttl: 0,
+  }
 
   pure val effectC: Effect = { id: "e-c1", cls: "C", tenant: "t1", vref: 0 }
   pure val effectB: Effect = { id: "e-b1", cls: "B", tenant: "t1", vref: 1 }
@@ -126,6 +132,36 @@ module oikos_definition {
   var knowledge: str -> Set[str]
   var remoteV: int
   var commitRemoteV: int
+  var now: int
+  var revokedCaps: Set[Cap]
+  var queue: Set[str]
+  var running: Set[str]
+  var leaseEpoch: str -> int
+  var schedEpoch: int
+
+  pure def capValid(c: Cap, at: int): bool =
+    c.ttl == 0 or c.ttl > at
+
+  pure def withoutRevoked(caps: Set[Cap], revoked: Set[Cap]): Set[Cap] =
+    caps.filter(c => not(revoked.exists(r => capNarrows(c, r))))
+
+  pure def egressOk(caps: Set[Cap], tenant: str, host: str): bool =
+    caps.exists(c => c.tenant == tenant and c.ops.contains("net") and c.path_segments.contains(host))
+
+  pure def reachStep(edges: str -> Set[str], current: Set[str]): Set[str] =
+    current.fold(Set(), (acc, x) => acc.union(edges.get(x))).union(current)
+
+  pure def reachableBlocks(edges: str -> Set[str], roots: Set[str]): Set[str] =
+    reachStep(edges, reachStep(edges, reachStep(edges, roots)))
+
+  pure def missingBlocks(declared: Set[str], present: Set[str]): Set[str] =
+    declared.filter(x => not(present.contains(x)))
+
+  pure def expireView(v: View, at: int): View = {
+    tenant: v.tenant, parent: v.parent,
+    caps: v.caps.filter(c => capValid(c, at)),
+    effects: v.effects, fired: v.fired, namespace: v.namespace, status: v.status, drain: v.drain,
+  }
 
   pure val POLICY_BOUND: Set[Cap] = Set(rootCap)
 
@@ -165,6 +201,12 @@ module oikos_definition {
     knowledge' = Map("t1" -> Set(), "t2" -> Set()),
     remoteV' = 1,
     commitRemoteV' = 0,
+    now' = 0,
+    revokedCaps' = Set(),
+    queue' = Set(),
+    running' = Set(),
+    leaseEpoch' = Map("job-a" -> 0, "job-b" -> 0),
+    schedEpoch' = 1,
   }
 
   action submitC(v: str): bool = all {
@@ -173,6 +215,12 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action submitB(v: str): bool = all {
@@ -181,6 +229,12 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action commitView(v: str): bool = all {
@@ -190,6 +244,12 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = remoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action abortView(v: str): bool = all {
@@ -198,6 +258,12 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action attackerFire(v: str, e: Effect): bool = all {
@@ -207,6 +273,12 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action attackerRead(v: str, h: str): bool = all {
@@ -215,6 +287,12 @@ module oikos_definition {
     views' = views,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action bumpRemote: bool = all {
@@ -222,6 +300,12 @@ module oikos_definition {
     views' = views,
     knowledge' = knowledge,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
   }
 
   action reFork: bool = all {
@@ -230,6 +314,127 @@ module oikos_definition {
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+  }
+
+  action tick: bool = all {
+    now' = now + 1,
+    views' = Map(
+      "v0" -> expireView(views.get("v0"), now + 1),
+      "v1" -> expireView(views.get("v1"), now + 1),
+    ),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+  }
+
+  pure def revokeEverywhere(v: View, target: Cap): View = {
+    tenant: v.tenant, parent: v.parent,
+    caps: withoutRevoked(v.caps, Set(target)),
+    effects: v.effects, fired: v.fired,
+    namespace: v.namespace, status: v.status, drain: v.drain,
+  }
+
+  action revokeCap(target: Cap): bool = all {
+    views' = Map(
+      "v0" -> revokeEverywhere(views.get("v0"), target),
+      "v1" -> revokeEverywhere(views.get("v1"), target),
+    ),
+    revokedCaps' = revokedCaps.union(Set(target)),
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+  }
+
+  action enqueue(t: str): bool = all {
+    queue' = queue.union(Set(t)),
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+  }
+
+  action admit(t: str): bool = all {
+    queue.contains(t),
+    running.size() < 2,
+    running' = running.union(Set(t)),
+    queue' = queue.filter(x => x != t),
+    leaseEpoch' = leaseEpoch.set(t, schedEpoch),
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    schedEpoch' = schedEpoch,
+  }
+
+  action freezeAll: bool = all {
+    schedEpoch' = schedEpoch + 1,
+    running' = Set(),
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    leaseEpoch' = leaseEpoch,
+  }
+
+  action completeTask(t: str): bool = all {
+    running.contains(t),
+    leaseEpoch.get(t) == schedEpoch,
+    running' = running.filter(x => x != t),
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+  }
+
+  action enqueueStep = {
+    nondet t = Set("job-a", "job-b").oneOf()
+    enqueue(t)
+  }
+
+  action admitStep = {
+    nondet t = Set("job-a", "job-b").oneOf()
+    admit(t)
+  }
+
+  action completeStep = {
+    nondet t = Set("job-a", "job-b").oneOf()
+    completeTask(t)
+  }
+
+  action revokeStep = {
+    nondet target = Set(rootCap, childCapOk).oneOf()
+    revokeCap(target)
   }
 
   action submitCStep = {
@@ -273,6 +478,12 @@ module oikos_definition {
     attackerReadStep,
     bumpRemote,
     reFork,
+    tick,
+    revokeStep,
+    enqueueStep,
+    admitStep,
+    freezeAll,
+    completeStep,
   }
 
   val invI002 = views.keys().forall(k => i002(views.get(k)))
@@ -285,6 +496,12 @@ module oikos_definition {
   val invMediation = views.keys().forall(k =>
     views.get(k).fired.forall(id =>
       views.get(k).effects.exists(e => e.id == id)))
+  val invTtl = views.keys().forall(k =>
+    views.get(k).caps.forall(c => capValid(c, now)))
+  val invRevoke = views.keys().forall(k =>
+    views.get(k).caps.forall(c => not(revokedCaps.exists(r => capNarrows(c, r)))))
+  val invLeaseFence = running.forall(t => leaseEpoch.get(t) == schedEpoch)
+  val invAdmission = running.size() <= 2
   val invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
@@ -309,4 +526,9 @@ module oikos_definition {
   run classBPreconditionTest = init.then(submitB("v0")).then(bumpRemote).expect(not(views.get("v0").fired.contains("e-b1")) and invClassB)
   run snapshotRestoreTest = init.then(submitB("v0")).expect(restoreClassBOk(snapshotOf(views.get("v0")), 1) and not(restoreClassBOk(snapshotOf(views.get("v0")), 2)) and restoreClassCOk(snapshotOf(views.get("v0"))))
   run forkResetTest = init.then(abortView("v1")).then(reFork).expect(views.get("v1").status == "active" and views.get("v1").caps == initialChild.caps)
+  run egressTest = init.then(submitC("v0")).expect(egressOk(Set(netCap), "t1", "api.example.com") and not(egressOk(Set(rootCap), "t1", "api.example.com")) and not(egressOk(Set(netCap), "t2", "api.example.com")))
+  run schedulerTest = init.then(enqueue("job-a")).then(admit("job-a")).then(freezeAll).expect(not(running.contains("job-a")) and invLeaseFence and invAdmission)
+  run ttlTest = init.then(tick).expect(capValid(childCapOk, 100) and not(capValid(childCapOk, 700)) and invTtl)
+  run revokeTest = init.then(revokeCap(rootCap)).expect(views.get("v1").caps.size() == 0 and views.get("v0").caps.size() == 0 and invRevoke)
+  run migrationTest = init.then(submitC("v0")).expect(reachableBlocks(Map("blk-a" -> Set("blk-b"), "blk-b" -> Set()), Set("blk-a")) == Set("blk-a", "blk-b") and missingBlocks(Set("blk-a", "blk-b"), Set("blk-a")) == Set("blk-b"))
 }
