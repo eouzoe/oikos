@@ -100,10 +100,119 @@ module oikos_definition {
     status: "active",
   }
 
-  var dummy: bool
+  var views: str -> View
+  var knowledge: Set[str]
 
-  action init = { dummy' = false }
-  action step = { dummy' = true }
+  pure def withEffects(v: View, effects: Set[Effect]): View = {
+    tenant: v.tenant, parent: v.parent, caps: v.caps,
+    effects: effects, fired: v.fired, namespace: v.namespace, status: v.status,
+  }
+  pure def withFired(v: View, fired: Set[str]): View = {
+    tenant: v.tenant, parent: v.parent, caps: v.caps,
+    effects: v.effects, fired: fired, namespace: v.namespace, status: v.status,
+  }
+  pure def withStatus(v: View, status: str): View = {
+    tenant: v.tenant, parent: v.parent, caps: v.caps,
+    effects: v.effects, fired: v.fired, namespace: v.namespace, status: status,
+  }
+
+  pure val initialRoot: View = {
+    tenant: "t1", parent: "", caps: Set(rootCap),
+    effects: Set(), fired: Set(),
+    namespace: Set("blk-a", "blk-b"), status: "active",
+  }
+  pure val initialChild: View = {
+    tenant: "t1", parent: "v0", caps: Set(childCapOk),
+    effects: Set(), fired: Set(),
+    namespace: Set("blk-a"), status: "active",
+  }
+
+  action init = all {
+    views' = Map("v0" -> initialRoot, "v1" -> initialChild),
+    knowledge' = Set(),
+  }
+
+  action submitC(v: str): bool = all {
+    views.get(v).status == "active",
+    views' = views.set(v, withEffects(views.get(v), views.get(v).effects.union(Set(effectC)))),
+    knowledge' = knowledge,
+  }
+
+  action submitB(v: str): bool = all {
+    views.get(v).status == "active",
+    views' = views.set(v, withEffects(views.get(v), views.get(v).effects.union(Set(effectB)))),
+    knowledge' = knowledge,
+  }
+
+  action commitView(v: str): bool = all {
+    views.get(v).status == "active",
+    views' = views.set(v, withFired(withStatus(views.get(v), "committed"), views.get(v).effects.map(e => e.id))),
+    knowledge' = knowledge,
+  }
+
+  action abortView(v: str): bool = all {
+    views.get(v).status == "active",
+    views' = views.set(v, withStatus(views.get(v), "aborted")),
+    knowledge' = knowledge,
+  }
+
+  action attackerFire(v: str, e: Effect): bool = all {
+    views.get(v).status == "committed",
+    views.get(v).effects.contains(e),
+    views' = views.set(v, withFired(views.get(v), views.get(v).fired.union(Set(e.id)))),
+    knowledge' = knowledge,
+  }
+
+  action attackerRead(h: str): bool = all {
+    views.keys().exists(k => views.get(k).namespace.contains(h)),
+    knowledge' = knowledge.union(Set(h)),
+    views' = views,
+  }
+
+  action submitCStep = {
+    nondet v = views.keys().oneOf()
+    submitC(v)
+  }
+
+  action submitBStep = {
+    nondet v = views.keys().oneOf()
+    submitB(v)
+  }
+
+  action commitStep = {
+    nondet v = views.keys().oneOf()
+    commitView(v)
+  }
+
+  action abortStep = {
+    nondet v = views.keys().oneOf()
+    abortView(v)
+  }
+
+  action attackerFireStep = {
+    nondet v = views.keys().oneOf()
+    nondet e = Set(effectB, effectC).oneOf()
+    attackerFire(v, e)
+  }
+
+  action attackerReadStep = {
+    nondet h = Set("blk-a", "blk-b", "blk-secret").oneOf()
+    attackerRead(h)
+  }
+
+  action step = any {
+    submitCStep,
+    submitBStep,
+    commitStep,
+    abortStep,
+    attackerFireStep,
+    attackerReadStep,
+  }
+
+  val invI002 = views.keys().forall(k => i002(views.get(k)))
+  val invI003 = i003(views)
+  val invI001 = knowledge.forall(h =>
+    views.keys().exists(k => views.get(k).namespace.contains(h)))
 
   val narrowMatrixOk =
     capNarrows(childCapOk, rootCap)
@@ -114,8 +223,8 @@ module oikos_definition {
     and i001(viewAborted, Set("blk-a"))
   val delegationOk = i003(Map("root" -> viewCommitted, "child" -> viewChild))
 
-  run narrowMatrixTest = init.then(step).expect(narrowMatrixOk)
-  run abortSilencesCTest = init.then(step).expect(abortSilencesCOk)
-  run reachabilityTest = init.then(step).expect(reachabilityOk)
-  run delegationTest = init.then(step).expect(delegationOk)
+  run narrowMatrixTest = init.then(submitC("v0")).then(abortView("v0")).expect(narrowMatrixOk)
+  run abortSilencesCTest = init.then(submitC("v0")).then(abortView("v0")).expect(abortSilencesCOk and invI002)
+  run reachabilityTest = init.then(attackerRead("blk-a")).expect(reachabilityOk and invI001)
+  run delegationTest = init.then(submitB("v0")).then(commitView("v0")).expect(delegationOk and invI003)
 }
