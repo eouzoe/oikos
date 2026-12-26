@@ -123,9 +123,14 @@ module oikos_definition {
   }
 
   var views: str -> View
-  var knowledge: Set[str]
+  var knowledge: str -> Set[str]
   var remoteV: int
   var commitRemoteV: int
+
+  pure val POLICY_BOUND: Set[Cap] = Set(rootCap)
+
+  pure def confinedCaps(caps: Set[Cap]): bool =
+    caps.forall(c => POLICY_BOUND.exists(p => capNarrows(c, p)))
 
   pure def withEffects(v: View, effects: Set[Effect]): View = {
     tenant: v.tenant, parent: v.parent, caps: v.caps,
@@ -157,7 +162,7 @@ module oikos_definition {
 
   action init = all {
     views' = Map("v0" -> initialRoot, "v1" -> initialChild),
-    knowledge' = Set(),
+    knowledge' = Map("t1" -> Set(), "t2" -> Set()),
     remoteV' = 1,
     commitRemoteV' = 0,
   }
@@ -204,9 +209,9 @@ module oikos_definition {
     commitRemoteV' = commitRemoteV,
   }
 
-  action attackerRead(h: str): bool = all {
-    views.keys().exists(k => views.get(k).namespace.contains(h)),
-    knowledge' = knowledge.union(Set(h)),
+  action attackerRead(v: str, h: str): bool = all {
+    views.get(v).namespace.contains(h),
+    knowledge' = knowledge.set(views.get(v).tenant, knowledge.get(views.get(v).tenant).union(Set(h))),
     views' = views,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -254,8 +259,9 @@ module oikos_definition {
   }
 
   action attackerReadStep = {
+    nondet v = views.keys().oneOf()
     nondet h = Set("blk-a", "blk-b", "blk-secret").oneOf()
-    attackerRead(h)
+    attackerRead(v, h)
   }
 
   action step = any {
@@ -271,8 +277,14 @@ module oikos_definition {
 
   val invI002 = views.keys().forall(k => i002(views.get(k)))
   val invI003 = i003(views)
-  val invI001 = knowledge.forall(h =>
-    views.keys().exists(k => views.get(k).namespace.contains(h)))
+  val invI001 = knowledge.keys().forall(t =>
+    knowledge.get(t).forall(h =>
+      views.keys().exists(k =>
+        views.get(k).tenant == t and views.get(k).namespace.contains(h))))
+  val invConfinement = views.keys().forall(k => confinedCaps(views.get(k).caps))
+  val invMediation = views.keys().forall(k =>
+    views.get(k).fired.forall(id =>
+      views.get(k).effects.exists(e => e.id == id)))
   val invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
@@ -291,7 +303,7 @@ module oikos_definition {
 
   run narrowMatrixTest = init.then(submitC("v0")).then(abortView("v0")).expect(narrowMatrixOk)
   run abortSilencesCTest = init.then(submitC("v0")).then(abortView("v0")).expect(abortSilencesCOk and invI002)
-  run reachabilityTest = init.then(attackerRead("blk-a")).expect(reachabilityOk and invI001)
+  run reachabilityTest = init.then(attackerRead("v0", "blk-a")).expect(reachabilityOk and invI001 and knowledge.get("t1").contains("blk-a") and confinedCaps(views.get("v1").caps) and invConfinement and invMediation)
   run delegationTest = init.then(submitB("v0")).then(commitView("v0")).expect(delegationOk and invI003)
   run drainOrderTest = init.then(submitB("v0")).then(submitC("v0")).then(commitView("v0")).expect(views.get("v0").drain == "BC" and invDrain)
   run classBPreconditionTest = init.then(submitB("v0")).then(bumpRemote).expect(not(views.get("v0").fired.contains("e-b1")) and invClassB)
