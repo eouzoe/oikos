@@ -48,8 +48,8 @@ One-time per machine: sign in to your coding agent.
 ## Usage
 
 ```sh
-nix-build -A systems.agent-001 --no-out-link   # the example NixOS host
-nix-build -A vms.agent-001                     # its task machines
+devenv build outputs.systems-agent-001   # the example NixOS host
+devenv build outputs.vms-agent-001       # its task machines
 ./result/bin/run-agent-001-vm                  # boot one (replace the placeholder disk first)
 oikos-run-task-example                         # run the example task on a NixOS host
 ```
@@ -58,7 +58,7 @@ To bring up a new machine, scaffold its facts and switch its system by your
 preferred means:
 
 ```sh
-nix-build -A newHost -o result
+devenv build outputs.newHost
 ./result/bin/oikos-new-host agent-002
 ```
 

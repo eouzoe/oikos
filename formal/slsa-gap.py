@@ -47,10 +47,10 @@ REQUIREMENTS = (
         "B-P02",
         "Build L1-L3",
         "Producer MUST build in a consistent manner such that verifiers can form expectations about the build process",
-        "default.nix:43 systems 定義與 :52 runTasks 定義皆在版本庫；.github/workflows/ci.yml:55 至 :57 以固定 nix-build 命令建 systems、rollouts、vms；查證 rg -n nix-build -A systems .github/workflows/ci.yml",
+        "devenv.nix:71 systems 定義與 devenv.nix 內 runTasks 定義皆在版本庫；.github/workflows/ci.yml 以固定 devenv build 命令建 systems、rollouts、vms；查證 rg -n 'devenv build outputs.systems' .github/workflows/ci.yml",
         SATISFIED,
-        "已滿足，維持 default.nix 與 CI 命令為單一建置定義",
-        (("default.nix", 43, "systems = builtins.mapAttrs"), (".github/workflows/ci.yml", 55, "nix-build -A systems.agent-001 --no-out-link")),
+        "已滿足，維持 devenv.nix outputs 與 CI 命令為單一建置定義",
+        (("devenv.nix", 71, 'name = "systems-${name}"'), (".github/workflows/ci.yml", 63, "devenv build outputs.systems-agent-001")),
     ),
     Requirement(
         "B-P03",
