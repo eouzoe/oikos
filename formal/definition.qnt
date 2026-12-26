@@ -63,6 +63,9 @@ module oikos_definition {
   pure def restoreClassCOk(snap: Snapshot): bool =
     snap.status == "active"
 
+  pure def restoreClassAOk(snap: Snapshot, view: View): bool =
+    snap.tenant == view.tenant and snap.namespace == view.namespace
+
   pure val rootCap: Cap = {
     tenant: "t1",
     path_segments: Set("/ws"),
@@ -764,6 +767,9 @@ module oikos_definition {
   val invSeqMono = lastSeq >= prevSeq
   val invRevokeScope = views.get("v0").caps.contains(rootCap) or revokedCaps.contains(rootCap)
   val invEgressLog = egressLog.forall(h => h == "api.example.com")
+  val invFiredTenant = views.keys().forall(k =>
+    views.get(k).fired.forall(id =>
+      views.get(k).effects.exists(e => e.id == id and e.tenant == views.get(k).tenant)))
   val invDrain = views.keys().forall(k =>
     views.get(k).status != "committed" or
       not(cEffects(views.get(k)).size() > 0) or
@@ -799,4 +805,5 @@ module oikos_definition {
   run attackerMintBoundTest = init.then(attackerMint("v2", childCapOk)).expect(canMint(views.get("v2").caps, childCapOk) and not(canMint(views.get("v2").caps, childCapAmplified)) and invConfinement and invRevokeScope)
   run revokeBlocksCommitTest = init.then(submitC("v0")).then(revokeCap(rootCap)).expect(not(views.get("v0").fired.contains("e-c1")) and invRevoke and invRevokeScope)
   run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope"))
+  run snapshotClassATest = init.then(submitC("v0")).expect(restoreClassAOk(snapshotOf(views.get("v0")), views.get("v0")) and invFiredTenant)
 }
