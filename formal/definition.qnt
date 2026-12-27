@@ -277,7 +277,28 @@ module oikos_definition {
     "dma_disabled_or_verified",
     "timing_channels_out_of_scope",
     "compiler_and_linker_correct",
+    "rebuilders_independent",
   )
+
+  type Provenance = {
+    builder_id: str,
+    build_type: str,
+    external_params: Set[str],
+    subjects: Set[str],
+    deps: Set[str],
+  }
+
+  pure val TRUSTED_BUILDERS: Set[str] = Set("oikos-builder-v1")
+  pure val TASK_BUILD_TYPE: str = "oikos-task-exec-v1"
+
+  pure def verifyProvenance(p: Provenance, expectedParams: Set[str]): bool =
+    TRUSTED_BUILDERS.contains(p.builder_id)
+      and p.build_type == TASK_BUILD_TYPE
+      and p.external_params == expectedParams
+      and p.subjects.size() > 0
+
+  pure def cachePurity(cachedOut: str, executedOut: str): bool =
+    cachedOut == executedOut
 
   pure val ATTACKER_VIEW: str = "v2"
 
@@ -1891,6 +1912,12 @@ module oikos_definition {
   run attachBudgetTest = init.then(attachCompute(5)).expect(attachLatency == 5 and invAttachBudget)
   run signOutputTest = init.then(signOutput("v0")).expect(verifyEvidence(signedOutputs.get("v0"), "v0", "t1") and invSignedVerify)
   run forkManyTest = init.then(abortView("v1")).then(forkMany).expect(views.get("v1").parent == "v0" and views.get("v2").parent == "v0" and invI003)
+  run provenanceTest = init.then(submitC("v0")).expect(
+    verifyProvenance({ builder_id: "oikos-builder-v1", build_type: TASK_BUILD_TYPE, external_params: Set("task=t1", "run=r1"), subjects: Set("sha256:out"), deps: Set("sha256:dep") }, Set("task=t1", "run=r1"))
+      and not(verifyProvenance({ builder_id: "evil-builder", build_type: TASK_BUILD_TYPE, external_params: Set("task=t1", "run=r1"), subjects: Set("sha256:out"), deps: Set() }, Set("task=t1", "run=r1")))
+      and not(verifyProvenance({ builder_id: "oikos-builder-v1", build_type: TASK_BUILD_TYPE, external_params: Set("task=t1", "run=r1", "extra=1"), subjects: Set("sha256:out"), deps: Set() }, Set("task=t1", "run=r1")))
+      and cachePurity("out-hash", "out-hash") and not(cachePurity("out-hash", "poisoned"))
+      and ASSUMPTIONS.contains("rebuilders_independent"))
   run mandatoryDenyTest = init.then(submitC("v0")).expect(isMandatoryDenied(".bashrc") and isMandatoryDenied(".git/hooks") and not(isMandatoryDenied("src/main.rs")) and validInvocationId("opaque-128bit-id") and not(validInvocationId("job-a")))
   run liveConfigTest = init.then(applyConfigUpdate(true)).then(applyConfigUpdate(false)).expect(configVersion == 1 and droppedUpdates == 1)
   run deltaMergeTest = init.then(submitA("v1")).then(beginCommit("v1")).expect(views.get("v0").delta.contains("m1") and views.get("v1").delta.size() == 0 and mintedRefs.contains("v1"))
