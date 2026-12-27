@@ -27,8 +27,23 @@ module oikos_definition {
 
   pure def effectsHashOf(effects: Set[Effect]): str =
     if (effects.size() == 0) ""
-    else if (effects.size() == 1) "h1"
-    else "h2"
+    else if (effects.exists(e => e.cls == "B") and effects.exists(e => e.cls == "C")) "hBC"
+    else if (effects.exists(e => e.cls == "B")) "hB"
+    else if (effects.exists(e => e.cls == "C")) "hC"
+    else "hA"
+
+  pure val MANDATORY_DENY_PATHS: Set[str] = Set(
+    ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile",
+    ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
+    ".vscode", ".idea", ".claude/commands", ".claude/agents",
+    ".git/hooks", ".git/config",
+  )
+
+  pure def isMandatoryDenied(path: str): bool =
+    MANDATORY_DENY_PATHS.contains(path)
+
+  pure def validInvocationId(id: str): bool =
+    id == "opaque-128bit-id"
   type Snapshot = {
     tenant: str,
     caps: Set[Cap],
@@ -185,6 +200,8 @@ module oikos_definition {
   var attachLatency: int
   var handoffLatency: int
   var signedOutputs: str -> str
+  var configVersion: int
+  var droppedUpdates: int
 
   type Block = { hash: str, payload: str }
 
@@ -362,6 +379,8 @@ module oikos_definition {
     attachLatency' = 0,
     handoffLatency' = 0,
     signedOutputs' = Map("v0" -> "", "v1" -> "", "v2" -> ""),
+    configVersion' = 0,
+    droppedUpdates' = 0,
   }
 
   action submitA(v: str): bool = all {
@@ -392,6 +411,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -426,6 +447,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -460,6 +483,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -505,6 +530,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     fireCount' = fireCount,
   }
 
@@ -542,6 +569,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     commitViewId' = commitViewId,
   }
 
@@ -578,6 +607,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     fireCount' = fireCount,
   }
 
@@ -610,6 +641,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
@@ -647,6 +680,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -681,6 +716,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -715,6 +752,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -750,6 +789,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -788,6 +829,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -832,6 +875,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -865,6 +910,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -902,6 +949,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -928,6 +977,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -971,6 +1022,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1027,6 +1080,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1050,6 +1105,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1113,6 +1170,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1148,6 +1207,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1184,6 +1245,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1210,6 +1273,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1270,6 +1335,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1311,6 +1378,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1348,6 +1417,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1384,6 +1455,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1419,6 +1492,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1455,6 +1530,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1487,6 +1564,8 @@ module oikos_definition {
     frozen' = frozen,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1508,6 +1587,8 @@ module oikos_definition {
 
   action signOutput(v: str): bool = all {
     signedOutputs' = signedOutputs.set(v, signEvidence(v, views.get(v).tenant)),
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     egressLog' = egressLog,
     egressPhase' = egressPhase,
     seenNonces' = seenNonces,
@@ -1557,6 +1638,8 @@ module oikos_definition {
     attachLatency' = attachLatency,
     handoffLatency' = handoffLatency,
     signedOutputs' = signedOutputs,
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
     drainQueue' = drainQueue,
     commitViewId' = commitViewId,
     fireCount' = fireCount,
@@ -1573,6 +1656,46 @@ module oikos_definition {
     queueWait' = queueWait,
     lastSeq' = lastSeq,
     prevSeq' = prevSeq,
+  }
+
+  action applyConfigUpdate(valid: bool): bool = all {
+    configVersion' = if (valid) configVersion + 1 else configVersion,
+    droppedUpdates' = if (valid) droppedUpdates else droppedUpdates + 1,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+  }
+
+  action configStep = {
+    nondet valid = oneOf(Set(true, false))
+    applyConfigUpdate(valid)
   }
 
   action submitCStep = {
@@ -1644,6 +1767,7 @@ module oikos_definition {
     attachStep,
     signStep,
     forkMany,
+    configStep,
   }
 
   action freezeStep = {
@@ -1767,5 +1891,7 @@ module oikos_definition {
   run attachBudgetTest = init.then(attachCompute(5)).expect(attachLatency == 5 and invAttachBudget)
   run signOutputTest = init.then(signOutput("v0")).expect(verifyEvidence(signedOutputs.get("v0"), "v0", "t1") and invSignedVerify)
   run forkManyTest = init.then(abortView("v1")).then(forkMany).expect(views.get("v1").parent == "v0" and views.get("v2").parent == "v0" and invI003)
+  run mandatoryDenyTest = init.then(submitC("v0")).expect(isMandatoryDenied(".bashrc") and isMandatoryDenied(".git/hooks") and not(isMandatoryDenied("src/main.rs")) and validInvocationId("opaque-128bit-id") and not(validInvocationId("job-a")))
+  run liveConfigTest = init.then(applyConfigUpdate(true)).then(applyConfigUpdate(false)).expect(configVersion == 1 and droppedUpdates == 1)
   run deltaMergeTest = init.then(submitA("v1")).then(beginCommit("v1")).expect(views.get("v0").delta.contains("m1") and views.get("v1").delta.size() == 0 and mintedRefs.contains("v1"))
 }
