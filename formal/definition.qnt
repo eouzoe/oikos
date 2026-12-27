@@ -202,6 +202,18 @@ module oikos_definition {
   var signedOutputs: str -> str
   var configVersion: int
   var droppedUpdates: int
+  var ledgerHost: str
+  var schedHost: str
+  var execHostOf: str -> str
+  var journalTip: int
+  var journalLen: int
+
+  pure val KNOWN_HOSTS: Set[str] = Set("ha", "hb")
+
+  pure def placementOk(ledger: str, sched: str, execOf: str -> str): bool =
+    KNOWN_HOSTS.contains(ledger) and KNOWN_HOSTS.contains(sched)
+      and execOf.keys().forall(t => KNOWN_HOSTS.contains(execOf.get(t)))
+      and execOf.keys().forall(t => execOf.get(t) == "ha" or execOf.get(t) == "hb")
 
   type Block = { hash: str, payload: str }
 
@@ -402,6 +414,11 @@ module oikos_definition {
     signedOutputs' = Map("v0" -> "", "v1" -> "", "v2" -> ""),
     configVersion' = 0,
     droppedUpdates' = 0,
+    ledgerHost' = "ha",
+    schedHost' = "ha",
+    execHostOf' = Map("job-a" -> "ha", "job-b" -> "ha"),
+    journalTip' = 0,
+    journalLen' = 0,
   }
 
   action submitA(v: str): bool = all {
@@ -438,6 +455,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action submitC(v: str): bool = all {
@@ -474,6 +496,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action submitB(v: str): bool = all {
@@ -510,6 +537,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action beginCommit(v: str): bool = all {
@@ -524,6 +556,11 @@ module oikos_definition {
     views' = if (views.get(v).parent == "") views.set(v, withDelta(withStatus(views.get(v), "committing"), Set()))
       else views.set(views.get(v).parent, withDelta(views.get(views.get(v).parent), views.get(views.get(v).parent).delta.union(views.get(v).delta))).set(v, withDelta(withStatus(views.get(v), "committing"), Set())),
     mintedRefs' = mintedRefs.union(Set(v)),
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     drainQueue' = views.get(v).effects,
     commitViewId' = v,
     knowledge' = knowledge,
@@ -565,6 +602,11 @@ module oikos_definition {
     drainQueue' = drainQueue.filter(x => x != e),
     fireCount' = if (fireCount.keys().contains(e.id)) fireCount.set(e.id, fireCount.get(e.id) + 1) else fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -603,6 +645,11 @@ module oikos_definition {
     commitViewId' = "",
     drainQueue' = Set(),
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -667,6 +714,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action abortView(v: str): bool = all {
@@ -707,6 +759,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action attackerRead(v: str, h: str): bool = all {
@@ -743,6 +800,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action bumpRemote: bool = all {
@@ -779,6 +841,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action reFork: bool = all {
@@ -816,6 +883,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action tick: bool = all {
@@ -856,6 +928,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   pure def revokeEverywhere(v: View, target: Cap): View = {
@@ -902,6 +979,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action enqueue(t: str): bool = all {
@@ -937,6 +1019,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action admit(t: str): bool = all {
@@ -976,6 +1063,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action freezeAll: bool = all {
@@ -1004,6 +1096,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1049,6 +1146,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action enqueueStep = {
@@ -1107,6 +1209,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action submitEvidence(att: Attestation): bool = all {
@@ -1132,6 +1239,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1197,6 +1309,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action attackerRevokeOwn(v: str, target: Cap): bool = all {
@@ -1234,6 +1351,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action attackerSubmitForeign(v: str, e: Effect): bool = all {
@@ -1272,6 +1394,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
   }
 
   action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str): bool = all {
@@ -1300,6 +1427,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1362,6 +1494,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1405,6 +1542,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1444,6 +1586,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1482,6 +1629,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1519,6 +1671,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1557,6 +1714,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1591,6 +1753,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1626,6 +1793,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     views' = views,
     knowledge' = knowledge,
     remoteV' = remoteV,
@@ -1665,6 +1837,11 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
     knowledge' = knowledge,
     remoteV' = remoteV,
     commitRemoteV' = commitRemoteV,
@@ -1712,6 +1889,229 @@ module oikos_definition {
     commitViewId' = commitViewId,
     fireCount' = fireCount,
     mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
+  }
+
+  action moveLedger(host: str): bool = all {
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    ledgerHost' = host,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
+  }
+
+  action moveScheduler(host: str): bool = all {
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = host,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
+  }
+
+  action placeExec(job: str, host: str): bool = all {
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf.set(job, host),
+    journalTip' = journalTip,
+    journalLen' = journalLen,
+  }
+
+  action appendJournal: bool = all {
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip + 1,
+    journalLen' = journalLen + 1,
+  }
+
+  action corruptJournal: bool = all {
+    ledgerHost == "nowhere",
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = 999,
+    journalLen' = journalLen,
+  }
+
+
+  action moveLedgerStep = {
+    nondet host = KNOWN_HOSTS.oneOf()
+    moveLedger(host)
+  }
+
+  action moveSchedulerStep = {
+    nondet host = KNOWN_HOSTS.oneOf()
+    moveScheduler(host)
+  }
+
+  action placeExecStep = {
+    nondet job = Set("job-a", "job-b").oneOf()
+    nondet host = KNOWN_HOSTS.oneOf()
+    placeExec(job, host)
   }
 
   action configStep = {
@@ -1789,6 +2189,11 @@ module oikos_definition {
     signStep,
     forkMany,
     configStep,
+    moveLedgerStep,
+    moveSchedulerStep,
+    placeExecStep,
+    appendJournal,
+    corruptJournal,
   }
 
   action freezeStep = {
@@ -1852,6 +2257,8 @@ module oikos_definition {
   invariant invAbortClean = views.keys().forall(k =>
     views.get(k).status != "aborted" or
       (views.get(k).effectsHash == "" and views.get(k).delta.size() == 0))
+  invariant invJournalChain = journalTip == journalLen
+  invariant invPlaceKnown = placementOk(ledgerHost, schedHost, execHostOf)
 
   pure def commitError(v: View, remote: int): str =
     if (v.status != "active") "E-008"
@@ -1920,5 +2327,6 @@ module oikos_definition {
       and ASSUMPTIONS.contains("rebuilders_independent"))
   run mandatoryDenyTest = init.then(submitC("v0")).expect(isMandatoryDenied(".bashrc") and isMandatoryDenied(".git/hooks") and not(isMandatoryDenied("src/main.rs")) and validInvocationId("opaque-128bit-id") and not(validInvocationId("job-a")))
   run liveConfigTest = init.then(applyConfigUpdate(true)).then(applyConfigUpdate(false)).expect(configVersion == 1 and droppedUpdates == 1)
+  run placementTest = init.then(moveLedger("hb")).then(moveScheduler("hb")).then(placeExec("job-a", "hb")).then(appendJournal).expect(ledgerHost == "hb" and schedHost == "hb" and execHostOf.get("job-a") == "hb" and journalTip == 1 and invJournalChain and invPlaceKnown)
   run deltaMergeTest = init.then(submitA("v1")).then(beginCommit("v1")).expect(views.get("v0").delta.contains("m1") and views.get("v1").delta.size() == 0 and mintedRefs.contains("v1"))
 }
