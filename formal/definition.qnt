@@ -293,7 +293,14 @@ module oikos_definition {
     "timing_channels_out_of_scope",
     "compiler_and_linker_correct",
     "rebuilders_independent",
+    "credentials_issued_by_work_system",
+    "no_project_hosted_deployment",
   )
+
+  pure val SANDBOX_LAYERS: Set[str] = Set("microvm", "wasm")
+
+  pure def dualSandboxOk(layers: Set[str]): bool =
+    layers == SANDBOX_LAYERS
 
   type Provenance = {
     builder_id: str,
@@ -1473,8 +1480,9 @@ module oikos_definition {
     journalLen' = journalLen,
   }
 
-  action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str): bool = all {
+  action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str, credIssuer: str): bool = all {
     v == ATTACKER_VIEW,
+    credIssuer == "work-system",
     egressPhase == "install",
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
@@ -1541,10 +1549,12 @@ module oikos_definition {
     nondet host = Set("api.example.com", "evil.test").oneOf()
     nondet nonce = Set("n1", "n2").oneOf()
     nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
-    attackerEgress(ATTACKER_VIEW, host, nonce, resolvedIp)
+    nondet cred = Set("work-system", "oikos-self").oneOf()
+    attackerEgress(ATTACKER_VIEW, host, nonce, resolvedIp, cred)
   }
 
-  action egressAttempt(v: str, host: str, nonce: str, resolvedIp: str): bool = all {
+  action egressAttempt(v: str, host: str, nonce: str, resolvedIp: str, credIssuer: str): bool = all {
+    credIssuer == "work-system",
     egressPhase == "install",
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
@@ -1597,7 +1607,8 @@ module oikos_definition {
     nondet host = Set("api.example.com", "evil.test").oneOf()
     nondet nonce = Set("n1", "n2").oneOf()
     nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
-    egressAttempt(v, host, nonce, resolvedIp)
+    nondet cred = Set("work-system", "oikos-self").oneOf()
+    egressAttempt(v, host, nonce, resolvedIp, cred)
   }
 
   action switchToTest: bool = all {
@@ -2531,7 +2542,7 @@ module oikos_definition {
   run evidenceTest = init.then(submitEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true })).expect(lastSeq == 1 and invSeqMono and not(acceptEvidence({ view: "v1", signer: "v1", seq: 1, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)) and not(acceptEvidence({ view: "v1", signer: "v0", seq: 2, heartbeat: true, events: Set("exec"), sig_valid: true }, lastSeq)))
   run attackerMintBoundTest = init.then(attackerMint("v2", childCapAmplified)).expect(views.get("v2").caps.contains(childCapAmplified) and not(confinedCaps(views.get("v2").caps)) and not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invConfinement and invRevokeScope)
   run revokeBlocksCommitTest = init.then(submitC("v0")).then(revokeCap(rootCap)).expect(not(views.get("v0").fired.contains("e-c1")) and invRevoke and invRevokeScope)
-  run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope") and egressIpOk("93.184.216.34") and not(egressIpOk("169.254.169.254")) and seccompBlocks("io_uring_setup") and seccompBlocks("socket-unix"))
+  run egressBlockedTest = init.then(attackerSubmitForeign("v2", effectC)).expect(not(egressOk(views.get("v2").caps, "t1", "api.example.com")) and invEgressLog and ASSUMPTIONS.contains("dma_disabled_or_verified") and ASSUMPTIONS.contains("timing_channels_out_of_scope") and egressIpOk("93.184.216.34") and not(egressIpOk("169.254.169.254")) and seccompBlocks("io_uring_setup") and seccompBlocks("socket-unix") and ASSUMPTIONS.contains("credentials_issued_by_work_system") and ASSUMPTIONS.contains("no_project_hosted_deployment") and dualSandboxOk(SANDBOX_LAYERS))
   run snapshotClassATest = init.then(submitC("v0")).expect(restoreClassAOk(snapshotOf(views.get("v0")), views.get("v0")) and invFiredTenant)
   run quotaTest = init.then(enqueue("job-a")).then(enqueue("job-b")).then(admit("job-a")).then(admit("job-b")).expect(running.size() == 2 and invQuota)
   run freezeThawTest = init.then(enqueue("job-a")).then(admit("job-a")).then(freezeTask("job-a")).then(thawTask("job-a")).expect(running.contains("job-a") and invLeaseFence and invFrozenDisjoint)
