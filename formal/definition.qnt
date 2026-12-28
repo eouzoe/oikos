@@ -205,6 +205,7 @@ module oikos_definition {
   var lastSubjectHash: str
   var dupHash: str
   var dupMismatch: bool
+  var issuedCreds: Set[str]
   var ledgerHost: str
   var schedHost: str
   var execHostOf: str -> str
@@ -427,6 +428,7 @@ module oikos_definition {
     lastSubjectHash' = "",
     dupHash' = "",
     dupMismatch' = false,
+    issuedCreds' = Set("cred-ws-1"),
     ledgerHost' = "ha",
     schedHost' = "ha",
     execHostOf' = Map("job-a" -> "ha", "job-b" -> "ha"),
@@ -471,6 +473,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -515,6 +518,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -559,6 +563,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -581,6 +586,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -630,6 +636,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -676,6 +683,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -748,6 +756,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -796,6 +805,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -840,6 +850,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -884,6 +895,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -929,6 +941,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -977,6 +990,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1031,6 +1045,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1074,6 +1089,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1121,6 +1137,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1157,6 +1174,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1210,6 +1228,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1276,6 +1295,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1309,6 +1329,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1382,6 +1403,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1427,6 +1449,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1473,6 +1496,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1480,9 +1504,9 @@ module oikos_definition {
     journalLen' = journalLen,
   }
 
-  action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str, credIssuer: str): bool = all {
+  action attackerEgress(v: str, host: str, nonce: str, resolvedIp: str, credToken: str): bool = all {
     v == ATTACKER_VIEW,
-    credIssuer == "work-system",
+    issuedCreds.contains(credToken),
     egressPhase == "install",
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
@@ -1510,6 +1534,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1549,12 +1574,12 @@ module oikos_definition {
     nondet host = Set("api.example.com", "evil.test").oneOf()
     nondet nonce = Set("n1", "n2").oneOf()
     nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
-    nondet cred = Set("work-system", "oikos-self").oneOf()
-    attackerEgress(ATTACKER_VIEW, host, nonce, resolvedIp, cred)
+    nondet credToken = Set("cred-ws-1", "cred-ws-2", "cred-self-1").oneOf()
+    attackerEgress(ATTACKER_VIEW, host, nonce, resolvedIp, credToken)
   }
 
-  action egressAttempt(v: str, host: str, nonce: str, resolvedIp: str, credIssuer: str): bool = all {
-    credIssuer == "work-system",
+  action egressAttempt(v: str, host: str, nonce: str, resolvedIp: str, credToken: str): bool = all {
+    issuedCreds.contains(credToken),
     egressPhase == "install",
     egressOk(views.get(v).caps, views.get(v).tenant, host),
     not(seenNonces.contains(nonce)),
@@ -1582,6 +1607,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1607,8 +1633,8 @@ module oikos_definition {
     nondet host = Set("api.example.com", "evil.test").oneOf()
     nondet nonce = Set("n1", "n2").oneOf()
     nondet resolvedIp = Set("93.184.216.34", "10.0.0.5").oneOf()
-    nondet cred = Set("work-system", "oikos-self").oneOf()
-    egressAttempt(v, host, nonce, resolvedIp, cred)
+    nondet credToken = Set("cred-ws-1", "cred-ws-2", "cred-self-1").oneOf()
+    egressAttempt(v, host, nonce, resolvedIp, credToken)
   }
 
   action switchToTest: bool = all {
@@ -1634,6 +1660,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1681,6 +1708,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1727,6 +1755,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1772,6 +1801,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1818,6 +1848,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1860,6 +1891,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1903,6 +1935,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -1950,6 +1983,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2005,11 +2039,62 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
     journalTip' = journalTip,
     journalLen' = journalLen,
+  }
+
+  action issueCredential(tok: str): bool = all {
+    configVersion' = configVersion,
+    droppedUpdates' = droppedUpdates,
+    views' = views,
+    knowledge' = knowledge,
+    remoteV' = remoteV,
+    commitRemoteV' = commitRemoteV,
+    now' = now,
+    revokedCaps' = revokedCaps,
+    queue' = queue,
+    running' = running,
+    leaseEpoch' = leaseEpoch,
+    schedEpoch' = schedEpoch,
+    queueWait' = queueWait,
+    lastSeq' = lastSeq,
+    prevSeq' = prevSeq,
+    egressLog' = egressLog,
+    egressPhase' = egressPhase,
+    seenNonces' = seenNonces,
+    dnsPins' = dnsPins,
+    egressCount' = egressCount,
+    egressCountAtTest' = egressCountAtTest,
+    blocks' = blocks,
+    declaredBlocks' = declaredBlocks,
+    taskTenant' = taskTenant,
+    frozen' = frozen,
+    attachLatency' = attachLatency,
+    handoffLatency' = handoffLatency,
+    signedOutputs' = signedOutputs,
+    drainQueue' = drainQueue,
+    commitViewId' = commitViewId,
+    fireCount' = fireCount,
+    mintedRefs' = mintedRefs,
+    lastSubjectHash' = lastSubjectHash,
+    dupHash' = dupHash,
+    dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds.union(Set(tok)),
+    ledgerHost' = ledgerHost,
+    schedHost' = schedHost,
+    execHostOf' = execHostOf,
+    journalTip' = journalTip,
+    journalLen' = journalLen,
+  }
+
+
+  action issueStep = {
+    nondet tok = Set("cred-ws-2").oneOf()
+    issueCredential(tok)
   }
 
   action recordPrimary(h: str): bool = all {
@@ -2049,6 +2134,7 @@ module oikos_definition {
     lastSubjectHash' = h,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2092,6 +2178,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = h,
     dupMismatch' = (lastSubjectHash != "" and h != lastSubjectHash),
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2146,6 +2233,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = host,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2189,6 +2277,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = host,
     execHostOf' = execHostOf,
@@ -2232,6 +2321,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf.set(job, host),
@@ -2275,6 +2365,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2319,6 +2410,7 @@ module oikos_definition {
     lastSubjectHash' = lastSubjectHash,
     dupHash' = dupHash,
     dupMismatch' = dupMismatch,
+    issuedCreds' = issuedCreds,
     ledgerHost' = ledgerHost,
     schedHost' = schedHost,
     execHostOf' = execHostOf,
@@ -2425,6 +2517,7 @@ module oikos_definition {
     corruptJournal,
     recordPrimaryStep,
     recordDuplicateStep,
+    issueStep,
   }
 
   action freezeStep = {
@@ -2561,5 +2654,6 @@ module oikos_definition {
   run liveConfigTest = init.then(applyConfigUpdate(true)).then(applyConfigUpdate(false)).expect(configVersion == 1 and droppedUpdates == 1)
   run placementTest = init.then(moveLedger("hb")).then(moveScheduler("hb")).then(placeExec("job-a", "hb")).then(appendJournal).expect(ledgerHost == "hb" and schedHost == "hb" and execHostOf.get("job-a") == "hb" and journalTip == 1 and invJournalChain and invPlaceKnown)
   run reproTest = init.then(recordPrimary("h1")).then(recordDuplicate("h2")).expect(dupMismatch and invReproGate).then(recordDuplicate("h1")).expect(not(dupMismatch))
+  run credentialIssuanceTest = init.then(issueCredential("cred-ws-2")).expect(issuedCreds.contains("cred-ws-2") and not(issuedCreds.contains("cred-self-1")))
   run deltaMergeTest = init.then(submitA("v1")).then(beginCommit("v1")).expect(views.get("v0").delta.contains("m1") and views.get("v1").delta.size() == 0 and mintedRefs.contains("v1"))
 }
