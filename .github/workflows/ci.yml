@@ -20,6 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
       - run: |
           ./bootstrap.sh smokehost
@@ -36,25 +40,29 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Check for Han characters in comments
         run: |
-          if rg -n --pcre2 '^\s*(#|//|/\*).*\p{Han}' bootstrap.sh default.nix lib.nix devenv.nix shared pkgs hosts tasks formal .github; then
+          if rg -n --pcre2 '^\s*(#|//|/\*).*\p{Han}' bootstrap.sh lib.nix devenv.nix shared pkgs hosts tasks formal .github; then
             echo "Han characters found in comments"
             exit 1
           fi
       - name: formal 模型測試
         run: python3 -m unittest discover -s formal -v
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
       - name: eval budget
         run: |
-          nix-instantiate --eval --expr '(import ./default.nix {}).systems.agent-001.drvPath' >/dev/null
+          devenv eval outputs.systems-agent-001 >/dev/null
           start=$SECONDS
-          nix-instantiate --eval --expr '(import ./default.nix {}).systems.agent-001.drvPath' >/dev/null
+          devenv eval outputs.systems-agent-001 >/dev/null
           elapsed=$((SECONDS-start))
           echo "eval elapsed ${elapsed}s"
           test "$elapsed" -lt 15
-      - run: nix-build -A systems.agent-001 --no-out-link
-      - run: nix-build -A rollouts.agent-001 --no-out-link
-      - run: nix-build -A vms.agent-001 --no-out-link
+      - run: devenv build outputs.systems-agent-001 | jq -r '.["outputs.systems-agent-001"]'
+      - run: devenv build outputs.rollouts-agent-001 | jq -r '.["outputs.rollouts-agent-001"]'
+      - run: devenv build outputs.vms-agent-001 | jq -r '.["outputs.vms-agent-001"]'
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
         if: github.event_name == 'push'
         with:
@@ -66,8 +74,8 @@ jobs:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE || 'oikos' }}
         run: |
-          nix-build -A systems.agent-001 --no-out-link | cachix push "$CACHIX_CACHE"
-          nix-build -A rollouts.agent-001 --no-out-link | cachix push "$CACHIX_CACHE"
+          devenv build outputs.systems-agent-001 | jq -r '.["outputs.systems-agent-001"]' | cachix push "$CACHIX_CACHE"
+          devenv build outputs.rollouts-agent-001 | jq -r '.["outputs.rollouts-agent-001"]' | cachix push "$CACHIX_CACHE"
   perf:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -77,7 +85,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - run: |
-          bin="$(nix-build -A bundleRust --no-out-link)/bin/oikos-bundle"
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
+      - run: |
+          bin="$(devenv build outputs.bundleRust | jq -r '.["outputs.bundleRust"]')/bin/oikos-bundle"
           BENCH_SIZE_MB=64 bash formal/bench.sh "$bin" "$RUNNER_TEMP/bench"
   density:
     runs-on: ubuntu-latest
@@ -88,8 +100,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
+      - run: |
           test -e /dev/kvm
-          bin="$(nix-build -A runTasks.agent-001.example --no-out-link)/bin/oikos-run-task-example"
+          bin="$(devenv build outputs.runTasks-agent-001-example | jq -r '.["outputs.runTasks-agent-001-example"]')/bin/oikos-run-task-example"
           python3 formal/density.py "$bin" 2 2097152 "$RUNNER_TEMP/density"
   migrate-seal:
     runs-on: ubuntu-latest
@@ -99,9 +115,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
       - name: Build bundle tool and seal seeded tree
         run: |
-          bin="$(nix-build -A bundleRust --no-out-link)/bin/oikos-bundle"
+          bin="$(devenv build outputs.bundleRust | jq -r '.["outputs.bundleRust"]')/bin/oikos-bundle"
           python3 - <<'PYEOF'
           import hashlib, os, random
           rng = random.Random(20261223)
@@ -145,10 +165,14 @@ jobs:
           path: seed-bundle
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
         if: runner.os != 'Windows'
+      - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
       - name: Restore and verify on unix
         if: runner.os != 'Windows'
         run: |
-          bin="$(nix-build -A bundleRust --no-out-link)/bin/oikos-bundle"
+          bin="$(devenv build outputs.bundleRust | jq -r '.["outputs.bundleRust"]')/bin/oikos-bundle"
           "$bin" verify seed-bundle
           "$bin" restore seed-bundle restored
           python3 - <<'PYEOF'
@@ -211,8 +235,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
       - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
+      - run: |
           test -e /dev/kvm
-          bin="$(nix-build -A runTasks.agent-001.egress-demo --no-out-link)/bin/oikos-run-task-egress-demo"
+          bin="$(devenv build outputs.runTasks-agent-001-egress-demo | jq -r '.["outputs.runTasks-agent-001-egress-demo"]')/bin/oikos-run-task-egress-demo"
           export OIKOS_STATE_DIR="$RUNNER_TEMP/egress-state/egress-demo"
           export OIKOS_INSTANCE_DIR="$RUNNER_TEMP/egress-inst/run1"
           export OIKOS_KEEP_INSTANCE=1
@@ -234,6 +262,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f
+      - run: |
+          devenv_path="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs {}).devenv')"
+          echo "$devenv_path/bin" >> "$GITHUB_PATH"
+        if: runner.os != 'Windows'
       - uses: DeterminateSystems/magic-nix-cache-action@7a757cab7ee1211f45fdf169aa82f04b7296e697
       - run: |
           if [ -z "$CACHIX_AUTH_TOKEN" ]; then
@@ -241,8 +273,8 @@ jobs:
             exit 0
           fi
           cache_name="${{ vars.CACHIX_CACHE || 'oikos' }}"
-          nix-build -A systems.agent-001 --no-out-link | cachix push "$cache_name"
-          activation="$(nix-build -A homes.agent-001 --no-out-link)"
+          devenv build outputs.systems-agent-001 | jq -r '.["outputs.systems-agent-001"]' | cachix push "$cache_name"
+          activation="$(devenv build outputs.homes-agent-001 | jq -r '.["outputs.homes-agent-001"]')"
           printf '%s\n' "$activation" | cachix push "$cache_name"
           printf '%s\n' "$activation" > activation-agent-001.txt
           upload_files="activation-agent-001.txt"

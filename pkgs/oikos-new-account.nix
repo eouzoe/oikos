@@ -6,7 +6,7 @@ pkgs.writeShellApplication {
     set -euo pipefail
     account="''${1:?usage: oikos-new-account <account> [--rotate]}"
     case "$account" in
-      ''|*[!a-z0-9_-]*) echo "invalid account name: $account" >&2; exit 2 ;;
+      ""|*[!a-z0-9_-]*) echo "invalid account name: $account" >&2; exit 2 ;;
     esac
     dir="/var/lib/oikos/accounts"
     target="''${dir}/''${account}.json"
